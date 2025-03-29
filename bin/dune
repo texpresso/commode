@@ -3,3 +3,9 @@
  (public_name parser)
  (modules parser)
  (libraries c11parser))
+
+(executable
+ (name typer)
+ (public_name typer)
+ (modules typer)
+ (libraries c11parser strongenv))
