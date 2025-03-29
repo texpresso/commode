@@ -36,14 +36,14 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 %{
   open Context
   open Declarator
-  open Ast_defs
-  open Preast
+  open Ast.Defs
+  open Ast.Preast
 %}
 
 %token<string> NAME
 %token VARIABLE TYPE
-%token<Ast_defs.constant> CONSTANT
-%token<Ast_defs.string_literal> STRING_LITERAL
+%token<Ast.Defs.constant> CONSTANT
+%token<Ast.Defs.string_literal> STRING_LITERAL
 
 %token ALIGNAS "_Alignas"
 %token ALIGNOF "_Alignof"
@@ -145,10 +145,10 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 %type<Context.context> save_context
 %type<Context.context * _> parameter_type_list
-%type<string Ast_defs.node> typedef_name var_name general_identifier
+%type<string Ast.Defs.node> typedef_name var_name general_identifier
 %type<Declarator.declarator * _> declarator direct_declarator
 
-%type<Preast.expression> expression primary_expression postfix_expression
+%type<Ast.Preast.expression> expression primary_expression postfix_expression
 (* There is a reduce/reduce conflict in the grammar. It corresponds to the
    conflict in the second declaration in the following snippet:
 
@@ -168,7 +168,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 %nonassoc below_ELSE
 %nonassoc ELSE
 
-%start<Preast.translation_unit> translation_unit_file
+%start<Ast.Preast.translation_unit> translation_unit_file
 %start<unit> dummy
 
 %%

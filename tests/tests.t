@@ -1,88 +1,87 @@
-  $ PARSECMD="$TESTDIR/../parse -std c11 -atomic-permissive-syntax"
-  $ $PARSECMD < $TESTDIR/argument_scope.c
-  $ $PARSECMD < $TESTDIR/atomic.c
-  $ $PARSECMD < $TESTDIR/c11-noreturn.c
-  $ $PARSECMD < $TESTDIR/c1x-alignas.c
-  $ $PARSECMD < $TESTDIR/char-literal-printing.c
-  $ $PARSECMD < $TESTDIR/c-namespace.c
-  $ $PARSECMD < $TESTDIR/control-scope.c
-  $ $PARSECMD < $TESTDIR/declarators.c
-  $ $PARSECMD < $TESTDIR/designator.c
-  $ $PARSECMD < $TESTDIR/expressions.c
-  $ $PARSECMD < $TESTDIR/long-long-struct.c
-  $ $PARSECMD < $TESTDIR/function-decls.c
-  $ $PARSECMD < $TESTDIR/statements.c
-  $ $PARSECMD < $TESTDIR/struct-recursion.c
-  $ $PARSECMD < $TESTDIR/types.c
-  $ $PARSECMD < $TESTDIR/local_typedef.c
-  $ $PARSECMD < $TESTDIR/declaration_ambiguity.c
-  $ $PARSECMD < $TESTDIR/declarator_visibility.c
-  $ $PARSECMD < $TESTDIR/enum_shadows_typedef.c
-  $ $PARSECMD < $TESTDIR/enum_constant_visibility.c
-  $ $PARSECMD < $TESTDIR/namespaces.c
-  $ $PARSECMD < $TESTDIR/local_scope.c
-  $ $PARSECMD < $TESTDIR/block_scope.c
-  $ $PARSECMD < $TESTDIR/if_scopes.c
-  $ $PARSECMD < $TESTDIR/loop_scopes.c
-  $ $PARSECMD < $TESTDIR/no_local_scope.c
-  $ $PARSECMD < $TESTDIR/function_parameter_scope.c
-  $ $PARSECMD < $TESTDIR/function_parameter_scope_extends.c
-  $ $PARSECMD < $TESTDIR/dangling_else.c
+  $ parser -std c11 -atomic-permissive-syntax < argument_scope.c
+  $ parser -std c11 -atomic-permissive-syntax < atomic.c
+  $ parser -std c11 -atomic-permissive-syntax < c11-noreturn.c
+  $ parser -std c11 -atomic-permissive-syntax < c1x-alignas.c
+  $ parser -std c11 -atomic-permissive-syntax < char-literal-printing.c
+  $ parser -std c11 -atomic-permissive-syntax < c-namespace.c
+  $ parser -std c11 -atomic-permissive-syntax < control-scope.c
+  $ parser -std c11 -atomic-permissive-syntax < declarators.c
+  $ parser -std c11 -atomic-permissive-syntax < designator.c
+  $ parser -std c11 -atomic-permissive-syntax < expressions.c
+  $ parser -std c11 -atomic-permissive-syntax < long-long-struct.c
+  $ parser -std c11 -atomic-permissive-syntax < function-decls.c
+  $ parser -std c11 -atomic-permissive-syntax < statements.c
+  $ parser -std c11 -atomic-permissive-syntax < struct-recursion.c
+  $ parser -std c11 -atomic-permissive-syntax < types.c
+  $ parser -std c11 -atomic-permissive-syntax < local_typedef.c
+  $ parser -std c11 -atomic-permissive-syntax < declaration_ambiguity.c
+  $ parser -std c11 -atomic-permissive-syntax < declarator_visibility.c
+  $ parser -std c11 -atomic-permissive-syntax < enum_shadows_typedef.c
+  $ parser -std c11 -atomic-permissive-syntax < enum_constant_visibility.c
+  $ parser -std c11 -atomic-permissive-syntax < namespaces.c
+  $ parser -std c11 -atomic-permissive-syntax < local_scope.c
+  $ parser -std c11 -atomic-permissive-syntax < block_scope.c
+  $ parser -std c11 -atomic-permissive-syntax < if_scopes.c
+  $ parser -std c11 -atomic-permissive-syntax < loop_scopes.c
+  $ parser -std c11 -atomic-permissive-syntax < no_local_scope.c
+  $ parser -std c11 -atomic-permissive-syntax < function_parameter_scope.c
+  $ parser -std c11 -atomic-permissive-syntax < function_parameter_scope_extends.c
+  $ parser -std c11 -atomic-permissive-syntax < dangling_else.c
 SHOULD FAIL:
-  $ $PARSECMD < $TESTDIR/dangling_else_misleading.fail.c
-  Fatal error: exception Parser.MenhirBasics.Error
+  $ parser -std c11 -atomic-permissive-syntax < dangling_else_misleading.fail.c
+  Fatal error: exception C11parser.Parser.MenhirBasics.Error
   [2]
-  $ $PARSECMD < $TESTDIR/dangling_else_lookahead.c
-  $ $PARSECMD < $TESTDIR/dangling_else_lookahead.if.c
-  $ $PARSECMD < $TESTDIR/parameter_declaration_ambiguity.c
-  $ $PARSECMD < $TESTDIR/parameter_declaration_ambiguity.test.c
-  $ $PARSECMD < $TESTDIR/bitfield_declaration_ambiguity.c
+  $ parser -std c11 -atomic-permissive-syntax < dangling_else_lookahead.c
+  $ parser -std c11 -atomic-permissive-syntax < dangling_else_lookahead.if.c
+  $ parser -std c11 -atomic-permissive-syntax < parameter_declaration_ambiguity.c
+  $ parser -std c11 -atomic-permissive-syntax < parameter_declaration_ambiguity.test.c
+  $ parser -std c11 -atomic-permissive-syntax < bitfield_declaration_ambiguity.c
 SHOULD FAIL (does not because we do not have a semantic analysis):
-  $ $PARSECMD < $TESTDIR/bitfield_declaration_ambiguity.fail.c
-  $ $PARSECMD < $TESTDIR/bitfield_declaration_ambiguity.ok.c
-  $ $PARSECMD < $TESTDIR/atomic_parenthesis.c
-  $ $PARSECMD < $TESTDIR/aligned_struct_c18.c
-  $ ls $TESTDIR/*.c
-  */tests/aligned_struct_c18.c (glob)
-  */tests/argument_scope.c (glob)
-  */tests/atomic.c (glob)
-  */tests/atomic_parenthesis.c (glob)
-  */tests/bitfield_declaration_ambiguity.c (glob)
-  */tests/bitfield_declaration_ambiguity.fail.c (glob)
-  */tests/bitfield_declaration_ambiguity.ok.c (glob)
-  */tests/block_scope.c (glob)
-  */tests/c-namespace.c (glob)
-  */tests/c11-noreturn.c (glob)
-  */tests/c1x-alignas.c (glob)
-  */tests/char-literal-printing.c (glob)
-  */tests/control-scope.c (glob)
-  */tests/dangling_else.c (glob)
-  */tests/dangling_else_lookahead.c (glob)
-  */tests/dangling_else_lookahead.if.c (glob)
-  */tests/dangling_else_misleading.fail.c (glob)
-  */tests/declaration_ambiguity.c (glob)
-  */tests/declarator_visibility.c (glob)
-  */tests/declarators.c (glob)
-  */tests/designator.c (glob)
-  */tests/enum-trick.c (glob)
-  */tests/enum.c (glob)
-  */tests/enum_constant_visibility.c (glob)
-  */tests/enum_shadows_typedef.c (glob)
-  */tests/expressions.c (glob)
-  */tests/function-decls.c (glob)
-  */tests/function_parameter_scope.c (glob)
-  */tests/function_parameter_scope_extends.c (glob)
-  */tests/if_scopes.c (glob)
-  */tests/local_scope.c (glob)
-  */tests/local_typedef.c (glob)
-  */tests/long-long-struct.c (glob)
-  */tests/loop_scopes.c (glob)
-  */tests/namespaces.c (glob)
-  */tests/no_local_scope.c (glob)
-  */tests/parameter_declaration_ambiguity.c (glob)
-  */tests/parameter_declaration_ambiguity.test.c (glob)
-  */tests/statements.c (glob)
-  */tests/struct-recursion.c (glob)
-  */tests/typedef_star.c (glob)
-  */tests/types.c (glob)
-  */tests/variable_star.c (glob)
+  $ parser -std c11 -atomic-permissive-syntax < bitfield_declaration_ambiguity.fail.c
+  $ parser -std c11 -atomic-permissive-syntax < bitfield_declaration_ambiguity.ok.c
+  $ parser -std c11 -atomic-permissive-syntax < atomic_parenthesis.c
+  $ parser -std c11 -atomic-permissive-syntax < aligned_struct_c18.c
+  $ ls *.c
+  aligned_struct_c18.c
+  argument_scope.c
+  atomic.c
+  atomic_parenthesis.c
+  bitfield_declaration_ambiguity.c
+  bitfield_declaration_ambiguity.fail.c
+  bitfield_declaration_ambiguity.ok.c
+  block_scope.c
+  c-namespace.c
+  c11-noreturn.c
+  c1x-alignas.c
+  char-literal-printing.c
+  control-scope.c
+  dangling_else.c
+  dangling_else_lookahead.c
+  dangling_else_lookahead.if.c
+  dangling_else_misleading.fail.c
+  declaration_ambiguity.c
+  declarator_visibility.c
+  declarators.c
+  designator.c
+  enum-trick.c
+  enum.c
+  enum_constant_visibility.c
+  enum_shadows_typedef.c
+  expressions.c
+  function-decls.c
+  function_parameter_scope.c
+  function_parameter_scope_extends.c
+  if_scopes.c
+  local_scope.c
+  local_typedef.c
+  long-long-struct.c
+  loop_scopes.c
+  namespaces.c
+  no_local_scope.c
+  parameter_declaration_ambiguity.c
+  parameter_declaration_ambiguity.test.c
+  statements.c
+  struct-recursion.c
+  typedef_star.c
+  types.c
+  variable_star.c

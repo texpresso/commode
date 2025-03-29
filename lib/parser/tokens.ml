@@ -13,7 +13,7 @@ type token = Parser.token =
   | SWITCH
   | SUB_ASSIGN
   | STRUCT
-  | STRING_LITERAL of (Ast_defs.string_literal)
+  | STRING_LITERAL of (Ast.Defs.string_literal)
   | STATIC_ASSERT
   | STATIC
   | STAR
@@ -75,7 +75,7 @@ type token = Parser.token =
   | DEFAULT
   | DEC
   | CONTINUE
-  | CONSTANT of (Ast_defs.constant)
+  | CONSTANT of (Ast.Defs.constant)
   | CONST
   | COMPLEX
   | COMMA

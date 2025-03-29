@@ -28,6 +28,17 @@ ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 *)
 
+(* A context is just a set of identifiers. It is the set of typedef
+   names that are now visible. *)
+type context
+
+val empty_context : context
+
+(* For users of the parser: always call with a context set *)
+val with_context : ?context:context -> (unit -> 'a) -> context * 'a
+
+(* Only for internal use *)
+
 (* This declares [id] as a typedef name. *)
 val declare_typedefname: string -> unit
 
@@ -36,10 +47,6 @@ val declare_varname: string -> unit
 
 (* This tests whether [id] is known as a typedef name. *)
 val is_typedefname: string -> bool
-
-(* A context is just a set of identifiers. It is the set of typedef
-   names that are now visible. *)
-type context
 
 (* This takes a snapshot of the current context. *)
 val save_context: unit -> context

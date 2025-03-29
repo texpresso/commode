@@ -1,0 +1,5 @@
+(executable
+ (name parser)
+ (public_name parser)
+ (modules parser)
+ (libraries c11parser))

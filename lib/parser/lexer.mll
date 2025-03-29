@@ -32,7 +32,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 open Context
 open Parser
 open Options
-open Ast_defs
+open Ast.Defs
 
 let init _filename channel : Lexing.lexbuf =
   Lexing.from_channel channel

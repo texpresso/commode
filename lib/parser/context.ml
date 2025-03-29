@@ -31,30 +31,51 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 module StringSet = Set.Make(String)
 
 (* This mutable global variable stores the current context. *)
-let current =
-  ref StringSet.empty
+let current = ref None
+
+(* A context is just a set of identifiers. It is the set of typedef
+   names that are now visible. *)
+type context = StringSet.t
+
+let empty_context = StringSet.empty
+
+let with_context ?(context=empty_context) f =
+  let prev = !current in
+  let context = ref context in
+  current := Some context;
+  match f () with
+  | result ->
+    current := prev;
+    (!context, result)
+  | exception exn ->
+    current := prev;
+    raise exn
+
+let current () =
+  match !current with
+  | None ->
+    invalid_arg "Parser.Context: no context has been set, always use \
+                 with_context when calling the parser"
+  | Some c -> c
 
 (* This declares [id] as a typedef name. *)
 let declare_typedefname id =
+  let current = current () in
   current := StringSet.add id !current
 
 (* This declares [id] as a variable (hence un-declares it as a typedef name). *)
 let declare_varname id =
+  let current = current () in
   current := StringSet.remove id !current
 
 (* This tests whether [id] is known as a typedef name. *)
 let is_typedefname id =
-  StringSet.mem id !current
-
-(* A context is just a set of identifiers. It is the set of typedef
-   names that are now visible. *)
-type context =
-  StringSet.t
+  StringSet.mem id !(current ())
 
 (* This takes a snapshot of the current context. *)
 let save_context () =
-  !current
+  !(current ())
 
 (* This re-installs a snapshot as the current context. *)
 let restore_context snapshot =
-  current := snapshot
+  current () := snapshot

@@ -1,5 +1,5 @@
 open Utils
-open Ast_defs
+open Defs
 
 type statement = statement_ node
 [@@deriving show { with_path = false }]

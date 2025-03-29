@@ -1,0 +1,2 @@
+(cram
+ (deps %{bin:parser} (glob_files *.c)))

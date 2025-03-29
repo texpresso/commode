@@ -26,34 +26,13 @@
 # (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 # SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-.PHONY: all test clean realclean
-
-MENHIR := menhir --no-stdlib --unused-token IMAGINARY -lg 1 -la 1 -v
+.PHONY: all test clean
 
 all:
-	ocamlbuild -menhir "$(MENHIR)" main.native
-	mv main.native parse
+	dune build
 
-test: all
-	cram tests/tests.t
+test:
+	dune runtest
 
 clean:
-	rm -rf _build parse
-	rm -f parser.output parser.tab.c
-
-parser.y: parser.mly
-	rm -f $@
-
-	echo /\* > $@
-	echo Jacques-Henri Jourdan, Inria Paris >>$@
-	echo François Pottier, Inria Paris >>$@
-	echo >>$@
-	cat LICENSE >> $@
-	echo \*/ >> $@
-	echo >>$@
-
-	$(MENHIR) --only-preprocess-uu $< >> $@
-	bison -r all $@
-
-realclean: clean
-	rm -f parser.y
+	dune clean
