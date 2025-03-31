@@ -73,6 +73,11 @@ and expr = {
   ty: ty;
 }
 
+and const = {
+  expr: expr;
+  value: int64;
+}
+
 and bin_op =
   | BIN_ADD
   | BIN_SUB
@@ -94,8 +99,11 @@ and rel_op =
   | REL_LE
 
 and un_op =
+  | UN_NOT
   | UN_NEG
   | UN_BITNOT
+
+and label = (string, int) Either.t
 
 and expr_ =
   | Integer of int64
@@ -113,7 +121,7 @@ and expr_ =
   | Addr of expr
   | Deref of expr
   | Stmt of stmt list * expr
-  | Label_val
+  | Label_val of label
   | Cas of {addr: expr; old_: expr; new_: expr}
   | Exch of expr * expr
   | Call of expr * expr list
@@ -123,12 +131,12 @@ and stmt = {
 }
 
 and stmt_ =
-  | St_return of expr
+  | St_return of expr option
   | St_if of { cond_: expr; then_: stmt; else_: stmt }
   | St_for
   | St_do
-  | St_switch
-  | St_case
+  | St_switch of { scrutinee: expr; body: stmt }
+  | St_case of { case: const; body: stmt }
   | St_block of stmt list
   | St_goto
   | St_goto_expr
@@ -140,7 +148,7 @@ and stmt_ =
   | St_asm
 
 and symbol = {
-  name: string;
+  name: label;
   ty: ty;
   desc: symbol_;
   align: int;
@@ -169,7 +177,7 @@ and global_value =
 
 and relocation = {
   offset: int;
-  label: string;
+  label: label;
   added: int;
 }
 
@@ -310,6 +318,9 @@ module Expr = struct
       let lhs, rhs, ty = arith_conv lhs rhs in
       mk ty (Bin_op (op, lhs, rhs))
 
+    | Un_op (UN_NOT, _) ->
+      mk Ty.bool desc
+
     | Un_op (UN_NEG, arg) ->
       let ty = Ty.common_type Ty.int arg.ty in
       mk ty (Un_op (UN_NEG, cast ty arg))
@@ -373,8 +384,8 @@ module Expr = struct
     | Stmt (stmts, expr) ->
       mk expr.ty (Stmt (stmts, expr))
 
-    | Label_val ->
-      mk (Ty.pointer_to Ty.void) Label_val
+    | Label_val _ ->
+      mk (Ty.pointer_to Ty.void) desc
 
     | Cas {addr; old_; new_ = _} ->
       begin match addr.ty.desc with
@@ -429,6 +440,422 @@ type translation_unit = {
 }
 
 type env = {
+  mutable gensym: int;
   mutable locals: symbol list;
   translation_unit: translation_unit;
+}
+
+module P = Ast.Preast
+
+type context = {
+  func_ty: func_ty;
+  in_switch: bool;
+}
+
+module Eval = struct
+
+  let bool b = if b then 1L else 0L
+
+  let rec expr ?label (e : expr) : int64 =
+    match e.ty.desc with
+    | TY_FLOAT _ -> Int64.of_float (double_expr e)
+    | _ ->
+      match e.desc with
+      | Bin_op(BIN_ADD, lhs, rhs) -> Int64.add (expr ?label lhs) (expr rhs)
+      | Bin_op(BIN_SUB, lhs, rhs) -> Int64.sub (expr ?label lhs) (expr rhs)
+      | Bin_op(BIN_MUL, lhs, rhs) -> Int64.mul (expr ?label lhs) (expr rhs)
+      | Bin_op(BIN_DIV, lhs, rhs) ->
+        if Ty.is_unsigned e.ty
+        then Int64.unsigned_div (expr lhs) (expr rhs)
+        else Int64.div (expr lhs) (expr rhs)
+      | Bin_op(BIN_MOD, lhs, rhs) ->
+        if Ty.is_unsigned e.ty
+        then Int64.unsigned_rem (expr lhs) (expr rhs)
+        else Int64.rem (expr lhs) (expr rhs)
+      | Un_op (UN_NEG, lhs)          -> Int64.neg (expr lhs)
+      | Bin_op(BIN_BITAND, lhs, rhs) -> Int64.logand (expr lhs) (expr rhs)
+      | Bin_op(BIN_BITOR , lhs, rhs) -> Int64.logor  (expr lhs) (expr rhs)
+      | Bin_op(BIN_BITXOR, lhs, rhs) -> Int64.logxor (expr lhs) (expr rhs)
+      | Bin_op(BIN_SHL, lhs, rhs) -> Int64.shift_left (expr lhs) (Int64.to_int (expr rhs))
+      | Bin_op(BIN_SHR, lhs, rhs) ->
+        if Ty.is_unsigned e.ty
+        then Int64.shift_right_logical (expr lhs) (Int64.to_int (expr rhs))
+        else Int64.shift_right (expr lhs) (Int64.to_int (expr rhs))
+      | Rel_op(REL_EQ, lhs, rhs) ->
+        bool (Int64.equal (expr lhs) (expr rhs))
+      | Rel_op(REL_NE, lhs, rhs) ->
+        bool (not (Int64.equal (expr lhs) (expr rhs)))
+      | Rel_op(REL_LT, lhs, rhs) ->
+        if Ty.is_unsigned lhs.ty
+        then bool (Int64.unsigned_compare (expr lhs) (expr rhs) < 0)
+        else bool (Int64.compare (expr lhs) (expr rhs) < 0)
+      | Rel_op(REL_LE, lhs, rhs) ->
+        if Ty.is_unsigned lhs.ty
+        then bool (Int64.unsigned_compare (expr lhs) (expr rhs) <= 0)
+        else bool (Int64.compare (expr lhs) (expr rhs) <= 0)
+      | Cond {cond_; then_; else_} ->
+        expr ?label (if expr cond_ <> 0L then then_ else else_)
+      | Comma (_, rhs) ->
+        expr ?label rhs
+      | Un_op (UN_NOT, lhs) ->
+        bool (expr lhs = 0L)
+      | Un_op (UN_BITNOT, lhs) ->
+        Int64.lognot (expr lhs)
+      | Bin_op (BIN_LOGAND, lhs, rhs) ->
+        bool (expr lhs <> 0L && expr rhs <> 0L)
+      | Bin_op (BIN_LOGOR, lhs, rhs) ->
+        bool (expr lhs <> 0L || expr rhs <> 0L)
+      | Cast (ty, e) ->
+        let x = expr ?label e in
+        if Ty.is_integer ty then
+          (* FIXME: Unsigned ?! *)
+          match ty.size with
+          | 1 -> Int64.logand x 0xFFL
+          | 2 -> Int64.logand x 0xFFFFL
+          | 4 -> Int64.logand x 0xFFFFFFFFL
+          | _ -> x
+        else x
+      | Addr e -> rval ?label e
+      | Label_val vl ->
+        begin match label with
+          | None -> failwith "compile-time constant: label not allowed in this position"
+          | Some label ->
+            label := Some vl;
+            0L
+        end
+      | Member (arg, member) ->
+        begin match e.ty.desc with
+          | TY_ARRAY _ -> Int64.add (rval ?label arg) (Int64.of_int member.offset)
+          | _ -> failwith "invalid initializer"
+        end
+      | Symbol s ->
+        begin match label, e.ty.desc with
+          | Some label, (TY_ARRAY _ | TY_FUNC _) ->
+            label := Some s.name;
+            0L
+          | None, _ -> failwith "not a compile-time constant"
+          | Some _, _ -> failwith "invalid initializer"
+        end
+      | Integer i -> i
+      | _ -> failwith "not a compile-time constant"
+
+  and double_expr (e : expr) : float =
+    match e.ty.desc with
+    | TY_NUM _ ->
+      let x = expr e in
+      if Ty.is_unsigned e.ty && x < 0L
+      then failwith "TODO"
+      else Int64.to_float x
+    | _ ->
+      match e.desc with
+      | Bin_op (BIN_ADD, lhs, rhs) ->
+        double_expr lhs +. double_expr rhs
+      | Bin_op (BIN_SUB, lhs, rhs) ->
+        double_expr lhs -. double_expr rhs
+      | Bin_op (BIN_MUL, lhs, rhs) ->
+        double_expr lhs *. double_expr rhs
+      | Bin_op (BIN_DIV, lhs, rhs) ->
+        double_expr lhs /. double_expr rhs
+      | Un_op (UN_NEG, lhs) ->
+        -. double_expr lhs
+      | Cond {cond_; then_; else_} ->
+        if double_expr cond_ <> 0.
+        then double_expr then_
+        else double_expr else_
+      | Comma (_, rhs) ->
+        double_expr rhs
+      | Cast ({desc = TY_FLOAT _; _}, e) ->
+        double_expr e
+      | Cast (_, e) ->
+        Int64.to_float (expr e)
+      | Float f -> f
+      | _ -> failwith "not a compile-time constant"
+
+  and rval ?label e =
+    match e.desc, label with
+    | Symbol {desc = Sym_local _; _}, _ ->
+      failwith "not a compile-time constant"
+    | Symbol s, Some label ->
+      label := Some s.name;
+      0L
+    | Deref e, _ -> expr ?label e
+    | Member (e, m), _ ->
+      Int64.add (rval ?label e) (Int64.of_int m.offset)
+    | _ -> failwith "invalid initializer"
+end
+
+let rec transl_stmt ctx (stmt : P.statement) : stmt =
+  match stmt.t with
+  | Statement_return None ->
+    St_return None
+
+  | Statement_return (Some expr) ->
+    let expr = transl_expr ctx expr in
+    let expr = match ctx.func_ty.return.desc with
+      | TY_COMPOUND _ -> expr
+      | _ -> Expr.cast ctx.func_ty.return expr
+    in
+    St_return (Some expr)
+
+  | Statement_if {cond; then_; else_} ->
+    let cond_ = transl_expr ctx cond in
+    let then_ = transl_stmt ctx then_ in
+    let else_ = Option.map (transl_stmt ctx) else_ in
+    St_if {cond_; then_; else_}
+
+  | Statement_switch { scrutinee; body } ->
+    let scrutinee = transl_expr ctx scrutinee in
+    let body = transl_stmt {ctx with in_switch = true} body in
+    St_switch { scrutinee; body }
+
+  | Statement_case { case; body } ->
+    if not ctx.in_switch then
+      failwith "stray case";
+    let case = transl_const ctx case in
+    let body = transl_stmt ctx body in
+    St_case {case; body}
+
+  | Statement_label {name; body} ->
+
+  | Statement_default of { default: position; body: statement }
+  | Statement_skip
+  | Statement_expression of expression
+  | Statement_while of { cond: expression; body: statement }
+  | Statement_do_while of { body: statement; cond: expression }
+  | Statement_for of { pre: expression option;
+                       cond: expression option;
+                       post: expression option;
+                       body: statement;
+                     }
+  | Statement_for_decl of { decl: declaration;
+                            cond: expression option;
+                            post: expression option;
+                            body: statement;
+                          }
+  | Statement_compound of statement list
+  | Statement_goto of identifier
+  | Statement_continue
+  | Statement_break
+  | Statement_declaration of declaration
+
+
+and transl_const ctx expr : const =
+  let expr = transl_expr ctx expr in
+  let value = Eval.expr expr in
+  { expr; value }
+
+
+    {
+  if (equal(tok, "return")) {
+    Node *node = new_node(ND_RETURN, tok);
+    if (consume(rest, tok->next, ";"))
+      return node;
+
+    Node *exp = expr(&tok, tok->next);
+    *rest = skip(tok, ";");
+
+    add_type(exp);
+    Type *ty = current_fn->ty->return_ty;
+    if (ty->kind != TY_STRUCT && ty->kind != TY_UNION)
+      exp = new_cast(exp, current_fn->ty->return_ty);
+
+    node->lhs = exp;
+    return node;
+  }
+
+  if (equal(tok, "if")) {
+    Node *node = new_node(ND_IF, tok);
+    tok = skip(tok->next, "(");
+    node->cond = expr(&tok, tok);
+    tok = skip(tok, ")");
+    node->then = stmt(&tok, tok);
+    if (equal(tok, "else"))
+      node->els = stmt(&tok, tok->next);
+    *rest = tok;
+    return node;
+  }
+
+  if (equal(tok, "switch")) {
+    Node *node = new_node(ND_SWITCH, tok);
+    tok = skip(tok->next, "(");
+    node->cond = expr(&tok, tok);
+    tok = skip(tok, ")");
+
+    Node *sw = current_switch;
+    current_switch = node;
+
+    char *brk = brk_label;
+    brk_label = node->brk_label = new_unique_name();
+
+    node->then = stmt(rest, tok);
+
+    current_switch = sw;
+    brk_label = brk;
+    return node;
+  }
+
+  if (equal(tok, "case")) {
+    if (!current_switch)
+      error_tok(tok, "stray case");
+
+    Node *node = new_node(ND_CASE, tok);
+    int begin = const_expr(&tok, tok->next);
+    int end;
+
+    if (equal(tok, "...")) {
+      // [GNU] Case ranges, e.g. "case 1 ... 5:"
+      end = const_expr(&tok, tok->next);
+      if (end < begin)
+        error_tok(tok, "empty case range specified");
+    } else {
+      end = begin;
+    }
+
+    tok = skip(tok, ":");
+    node->label = new_unique_name();
+    node->lhs = stmt(rest, tok);
+    node->begin = begin;
+    node->end = end;
+    node->case_next = current_switch->case_next;
+    current_switch->case_next = node;
+    return node;
+  }
+
+  if (equal(tok, "default")) {
+    if (!current_switch)
+      error_tok(tok, "stray default");
+
+    Node *node = new_node(ND_CASE, tok);
+    tok = skip(tok->next, ":");
+    node->label = new_unique_name();
+    node->lhs = stmt(rest, tok);
+    current_switch->default_case = node;
+    return node;
+  }
+
+  if (equal(tok, "for")) {
+    Node *node = new_node(ND_FOR, tok);
+    tok = skip(tok->next, "(");
+
+    enter_scope();
+
+    char *brk = brk_label;
+    char *cont = cont_label;
+    brk_label = node->brk_label = new_unique_name();
+    cont_label = node->cont_label = new_unique_name();
+
+    if (is_typename(tok)) {
+      Type *basety = declspec(&tok, tok, NULL);
+      node->init = declaration(&tok, tok, basety, NULL);
+    } else {
+      node->init = expr_stmt(&tok, tok);
+    }
+
+    if (!equal(tok, ";"))
+      node->cond = expr(&tok, tok);
+    tok = skip(tok, ";");
+
+    if (!equal(tok, ")"))
+      node->inc = expr(&tok, tok);
+    tok = skip(tok, ")");
+
+    node->then = stmt(rest, tok);
+
+    leave_scope();
+    brk_label = brk;
+    cont_label = cont;
+    return node;
+  }
+
+  if (equal(tok, "while")) {
+    Node *node = new_node(ND_FOR, tok);
+    tok = skip(tok->next, "(");
+    node->cond = expr(&tok, tok);
+    tok = skip(tok, ")");
+
+    char *brk = brk_label;
+    char *cont = cont_label;
+    brk_label = node->brk_label = new_unique_name();
+    cont_label = node->cont_label = new_unique_name();
+
+    node->then = stmt(rest, tok);
+
+    brk_label = brk;
+    cont_label = cont;
+    return node;
+  }
+
+  if (equal(tok, "do")) {
+    Node *node = new_node(ND_DO, tok);
+
+    char *brk = brk_label;
+    char *cont = cont_label;
+    brk_label = node->brk_label = new_unique_name();
+    cont_label = node->cont_label = new_unique_name();
+
+    node->then = stmt(&tok, tok->next);
+
+    brk_label = brk;
+    cont_label = cont;
+
+    tok = skip(tok, "while");
+    tok = skip(tok, "(");
+    node->cond = expr(&tok, tok);
+    tok = skip(tok, ")");
+    *rest = skip(tok, ";");
+    return node;
+  }
+
+  if (equal(tok, "asm"))
+    return asm_stmt(rest, tok);
+
+  if (equal(tok, "goto")) {
+    if (equal(tok->next, "*")) {
+      // [GNU] `goto *ptr` jumps to the address specified by `ptr`.
+      Node *node = new_node(ND_GOTO_EXPR, tok);
+      node->lhs = expr(&tok, tok->next->next);
+      *rest = skip(tok, ";");
+      return node;
+    }
+
+    Node *node = new_node(ND_GOTO, tok);
+    node->label = get_ident(tok->next);
+    node->goto_next = gotos;
+    gotos = node;
+    *rest = skip(tok->next->next, ";");
+    return node;
+  }
+
+  if (equal(tok, "break")) {
+    if (!brk_label)
+      error_tok(tok, "stray break");
+    Node *node = new_node(ND_GOTO, tok);
+    node->unique_label = brk_label;
+    *rest = skip(tok->next, ";");
+    return node;
+  }
+
+  if (equal(tok, "continue")) {
+    if (!cont_label)
+      error_tok(tok, "stray continue");
+    Node *node = new_node(ND_GOTO, tok);
+    node->unique_label = cont_label;
+    *rest = skip(tok->next, ";");
+    return node;
+  }
+
+  if (tok->kind == TK_IDENT && equal(tok->next, ":")) {
+    Node *node = new_node(ND_LABEL, tok);
+    node->label = strndup(tok->loc, tok->len);
+    node->unique_label = new_unique_name();
+    node->lhs = stmt(rest, tok->next->next);
+    node->goto_next = labels;
+    labels = node;
+    return node;
+  }
+
+  if (equal(tok, "{"))
+    return compound_stmt(rest, tok->next);
+
+  return expr_stmt(rest, tok);
 }
