@@ -7,7 +7,7 @@ type statement = statement_ node
 and statement_ =
   | Statement_label of { name: identifier; body: statement }
   | Statement_case of { case: expression; body: statement }
-  | Statement_default of { default: position; body: statement }
+  | Statement_default of { default: range; body: statement }
   | Statement_if of { cond: expression; then_: statement; else_: statement option }
   | Statement_switch of { scrutinee: expression; body: statement }
   | Statement_skip
@@ -56,7 +56,7 @@ and expression_ =
 and generic_association = generic_association_ node
 and generic_association_ =
   | Generic_association_type of type_name * expression
-  | Generic_association_default of position * expression
+  | Generic_association_default of range * expression
 
 and initializer_ = initializer__ node
 and initializer__ = {
@@ -127,7 +127,7 @@ and specifier_qualifier =
 
 and parameter_type_list =
   | Parameters_fixed of parameter_declaration list
-  | Parameters_variadic of parameter_declaration list * position
+  | Parameters_variadic of parameter_declaration list * range
 
 and parameter_declaration = parameter_declaration_ node
 and parameter_declaration_ =
@@ -147,7 +147,7 @@ and atomic_type_specifier_ =
 and type_qualifiers = type_qualifier node list
 
 and pointer =
-  Pointer of position * type_qualifiers * pointer option
+  Pointer of range * type_qualifiers * pointer option
 
 and declarator =
   | Declarator_identifier of identifier
@@ -159,8 +159,8 @@ and declarator =
 and array_declarator =
   | Array_simple of type_qualifiers
   | Array_expr of type_qualifiers * expression
-  | Array_static_expr of position * type_qualifiers * expression
-  | Array_star of type_qualifiers * position
+  | Array_static_expr of range * type_qualifiers * expression
+  | Array_star of type_qualifiers * range
 
 and declaration_specifiers =
   type_specifier * declaration_specifier list

@@ -1,7 +1,7 @@
 open Utils
 
 type 'a node = {
-  p: position;
+  p: range;
   t: 'a;
 }
 [@@deriving show { with_path = false }]

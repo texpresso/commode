@@ -233,13 +233,13 @@ comma_list_comma(X):
 
 (* Store position *)
 
-%inline pos(X):
+%inline range(X):
 | X
-    { ($startofs, $endofs) }
+    { {Utils. startp = $startpos; endp = $endpos} }
 
 %inline inode(X):
 | X
-    { { t = $1; p = ($startofs, $endofs) } }
+    { { t = $1; p = {Utils. startp = $startpos; endp = $endpos}} }
 
 node(X):
 | inode(X)
@@ -304,7 +304,7 @@ generic_association:
 | type_name ":" assignment_expression
     { Generic_association_type ($1, $3) }
 | "default" ":" assignment_expression
-    { Generic_association_default (($startofs($1), $endofs($1)), $3) }
+    { Generic_association_default ({startp = $startpos($1); endp = $endpos($1)}, $3) }
 
 postfix_expression: primary_expression | inode(postfix_expression_) { $1 }
 %inline postfix_expression_:
@@ -677,22 +677,22 @@ array_declarator:
   { Array_simple $1 }
 | type_qualifier* assignment_expression
   { Array_expr ($1, $2) }
-| pos("static") type_qualifier* assignment_expression
+| range("static") type_qualifier* assignment_expression
   { Array_static_expr ($1, $2, $3) }
-| type_qualifier+ pos("static") assignment_expression
+| type_qualifier+ range("static") assignment_expression
   { Array_static_expr ($2, $1, $3) }
-| type_qualifier* pos("*")
+| type_qualifier* range("*")
   { Array_star ($1, $2) }
 
 pointer:
-| pos("*") type_qualifier* pointer?
+| range("*") type_qualifier* pointer?
     { Pointer ($1, $2, $3) }
 
 parameter_type_list:
 | save_context (* empty *) { $1, Parameters_fixed [] }
 | comma_list(parameter_declaration) save_context
     { $2, Parameters_fixed $1 }
-| comma_list(parameter_declaration) "," pos("...") save_context
+| comma_list(parameter_declaration) "," range("...") save_context
     { $4, Parameters_variadic ($1, $3) }
 
 parameter_declaration: inode(parameter_declaration_) { $1 }
@@ -762,7 +762,7 @@ labeled_statement:
     { Statement_label { name = $1; body = $3 } }
 | "case" constant_expression ":" statement
     { Statement_case { case = $2; body = $4 } }
-| pos("default") ":" statement
+| range("default") ":" statement
     { Statement_default { default = $1; body = $3 } }
 
 compound_statement:
