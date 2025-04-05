@@ -1,293 +1,257 @@
   $ parser -std c11 -atomic-permissive-syntax < argument_scope.c
-  typedef struct foo  foo;
-  void  blah(int  foo)  {foo = 1;}
+  typedef struct foo foo;
+  void blah(int foo)  {foo = 1;}
   $ parser -std c11 -atomic-permissive-syntax < atomic.c
-  typedef _Atomic(int  )  atomic_int;
+  typedef _Atomic(int) atomic_int;
   typedef int _Atomic atomic_int;
-  typedef _Atomic(int  ) _Atomic _Atomic atomic_int;
+  typedef _Atomic(int) _Atomic _Atomic atomic_int;
   typedef int const const_int;
   typedef atomic_int const const_atomic_int;
   typedef int _Atomic const const_atomic_int;
   typedef int const _Atomic const_atomic_int;
-  typedef _Atomic(int  ) const const_atomic_int;
+  typedef _Atomic(int) const const_atomic_int;
   typedef const_int _Atomic const_atomic_int;
-  typedef int  *_Atomic atomic_int_ptr;
-  typedef _Atomic(int  * )  atomic_int_ptr;
+  typedef int *_Atomic atomic_int_ptr;
+  typedef _Atomic(int *) atomic_int_ptr;
   typedef int _Atomic * int_atomic_ptr;
-  typedef _Atomic(int  )  * int_atomic_ptr;
-  typedef int  int_fn();
+  typedef _Atomic(int) * int_atomic_ptr;
+  typedef int int_fn();
   typedef int _Atomic atomic_int_array[ 3];
-  struct S {int  n;} _Atomic ;
+  struct S {int n;} _Atomic ;
   struct S _Atomic atomic_s_no_missing_semicolon;
-  int  *const _Atomic atomic_return_type();
+  int *const _Atomic atomic_return_type();
   $ parser -std c11 -atomic-permissive-syntax < c11-noreturn.c
   int _Noreturn f();
   int _Noreturn f();
   $ parser -std c11 -atomic-permissive-syntax < c1x-alignas.c
   char _Alignas(4) c1;
-  unsigned char _Alignas(long  ) c2;
+  unsigned char _Alignas(long) c2;
   char _Alignas(16) c3;
-  char _Alignas(_Alignof(int  )) c5;
+  char _Alignas(_Alignof(int)) c5;
   $ parser -std c11 -atomic-permissive-syntax < char-literal-printing.c
-  int  test1(void  )  {return FIXME;}
-  int  test2(void  )  {return FIXME;}
-  int  test3(void  )  {return FIXME;}
-  int  test4(void  )  {return FIXME;}
-  int  test5(void  )  {return FIXME;}
-  int  test6(void  )  {return FIXME;}
-  int  test7(void  )  {return FIXME;}
-  int  test8(void  )  {return FIXME;}
-  int  test11(void  )  {return FIXME;}
-  int  test12(void  )  {return FIXME;}
-  int  test13(void  )  {return FIXME;}
-  int  test14(void  )  {return FIXME;}
-  int  test15(void  )  {return FIXME;}
-  int  test16(void  )  {return FIXME;}
-  int  test17(void  )  {return FIXME;}
-  int  test18(void  )  {return FIXME;}
-  int  test19(void  )  {return FIXME;}
-  int  test20(void  )  {return FIXME;}
-  int  test21(void  )  {return FIXME;}
-  int  test22(void  )  {return FIXME;}
-  int  test23(void  )  {return FIXME;}
-  int  test24(void  )  {return FIXME;}
-  int  test25(void  )  {return FIXME;}
+  int test1(void)  {return FIXME;}
+  int test2(void)  {return FIXME;}
+  int test3(void)  {return FIXME;}
+  int test4(void)  {return FIXME;}
+  int test5(void)  {return FIXME;}
+  int test6(void)  {return FIXME;}
+  int test7(void)  {return FIXME;}
+  int test8(void)  {return FIXME;}
+  int test11(void)  {return FIXME;}
+  int test12(void)  {return FIXME;}
+  int test13(void)  {return FIXME;}
+  int test14(void)  {return FIXME;}
+  int test15(void)  {return FIXME;}
+  int test16(void)  {return FIXME;}
+  int test17(void)  {return FIXME;}
+  int test18(void)  {return FIXME;}
+  int test19(void)  {return FIXME;}
+  int test20(void)  {return FIXME;}
+  int test21(void)  {return FIXME;}
+  int test22(void)  {return FIXME;}
+  int test23(void)  {return FIXME;}
+  int test24(void)  {return FIXME;}
+  int test25(void)  {return FIXME;}
   $ parser -std c11 -atomic-permissive-syntax < c-namespace.c
-  void  bla1()  {struct XXX  ; int  XXX;}
+  void bla1()  {struct XXX ; int XXX;}
   $ parser -std c11 -atomic-permissive-syntax < control-scope.c
   int
+  f(int z)
   
-  f(int  z)
-  
-  {if (z + sizeof(enum {a}  )) return 1 + sizeof(enum {a}  );
+  {if (z + sizeof(enum {a})) return 1 + sizeof(enum {a});
   return 0;}
   $ parser -std c11 -atomic-permissive-syntax < declarators.c
   int extern a1[];
-  void  f1(int  [*]);
-  char  * X;
-  void  (* signal(int  , void  (* )(int  )))(int  );
-  int  aaaa, *** C, *const D, B(int  );
-  int  * A;
-  struct str  ;
-  void
-  
-  test2(int  * P,
-  int  A)
-  
-  {struct str  ;
-  int  Array[ *(int  * )P + A];}
-  struct xyz {int  y;}  ;
-  enum myenum {ASDFAS}  ;
-  struct test10 {int  a;} static test10x;
-  struct test11 {int  a;} const test11x;
-  struct test13 {int  a;}  test13x;
-  struct EnumBitfield {enum E2 {e2}  : 4;}  ;
-  enum E11 {A1 = 1}  ;
-  int  PR20634 = sizeof(struct {int  n;}  [ 5]);
+  void f1(int [*]);
+  char * X;
+  void (* signal(int, void (*)(int)))(int);
+  int aaaa, *** C, *const D, B(int);
+  int * A;
+  struct str ;
+  void test2(int * P, int A)  {struct str ; int Array[ *(int *)P + A];}
+  struct xyz {int y;} ;
+  enum myenum {ASDFAS} ;
+  struct test10 {int a;} static test10x;
+  struct test11 {int a;} const test11x;
+  struct test13 {int a;} test13x;
+  struct EnumBitfield {enum E2 {e2} : 4;} ;
+  enum E11 {A1 = 1} ;
+  int PR20634 = sizeof(struct {int n;} [ 5]);
   $ parser -std c11 -atomic-permissive-syntax < designator.c
-  int  X[] = {[5] = 7};
-  struct foo {int  arr[ 10];}  ;
-  struct foo  Y[ 10] = {[4] .arr [2] = 4};
+  int X[] = {[5] = 7};
+  struct foo {int arr[ 10];} ;
+  struct foo Y[ 10] = {[4] .arr [2] = 4};
   $ parser -std c11 -atomic-permissive-syntax < expressions.c
   void
-  
   test1()
   
-  {if (sizeof (int  ){ 1}) {}
-  if (sizeof(int  )) {}
-  (void  )(int  )4;
-  (void  )(int  ){ 4};
-  int  A = (struct {int  a;}  ){ 1}.a;}
-  int  test2(int  a, int  b)  {return a ? (void  )a, b : a;}
-  int  test3(int  a, int  b, int  c)  {return a = b = c;}
-  int  test4()  {test4(); return 0;}
-  struct X0 {struct {struct {int  c[ 10][ 9];}  b;}  a;}  ;
+  {if (sizeof (int){ 1}) {}
+  if (sizeof(int)) {}
+  (void)(int)4;
+  (void)(int){ 4};
+  int A = (struct {int a;}){ 1}.a;}
+  int test2(int a, int b)  {return a ? (void)a, b : a;}
+  int test3(int a, int b, int c)  {return a = b = c;}
+  int test4()  {test4(); return 0;}
+  struct X0 {struct {struct {int c[ 10][ 9];} b;} a;} ;
   void
-  
   test_sizeof()
   
-  {int  arr[ 10];
-  (void  )sizeof arr[0];
-  (void  )sizeof arr[0];
-  (void  )sizeof arr[0];}
+  {int arr[ 10];
+  (void)sizeof arr[0];
+  (void)sizeof arr[0];
+  (void)sizeof arr[0];}
   $ parser -std c11 -atomic-permissive-syntax < long-long-struct.c
-  typedef struct {long long  foo;}  mystruct;
+  typedef struct {long long foo;} mystruct;
   $ parser -std c11 -atomic-permissive-syntax < function-decls.c
   void
-  
   foo()
   
-  {int  X;
-  X = sizeof(void  (* (* )())());
-  X = sizeof(int  (* )(int  , float  , ...));
-  X = sizeof(void  (* (int  arga, void  (* argb)(double  Y)))(void  * Z));}
+  {int X;
+  X = sizeof(void (* (*)())());
+  X = sizeof(int (*)(int, float, ...));
+  X = sizeof(void (* (int arga, void (* argb)(double Y)))(void * Z));}
   $ parser -std c11 -atomic-permissive-syntax < statements.c
-  void  test1()  {{; {; ;}} ; ;}
+  void test1()  {{; {; ;}} ; ;}
   void
-  
   test2()
   
   {if (0) {if (1) {}} else {}
   do {} while (0) ;
   while (0) while (0) do ; while (0) ;
-  for ((void  )0; 0; (void  )0) for (; ; ) for ((void  )9; 0; (void  )2) ;
-  for (int  X = 0; 0; (void  )0) ;}
-  void  test3()  {switch (0) {case 4: if (0) {case 6: ;} default: ;}}
-  void  test4()  {if (0) ; int  X; foo: if (0) ;}
-  typedef int  t;
-  void  test5()  {if (0) ; t  x = 0; if (0) ;}
+  for ((void)0; 0; (void)0) for (; ; ) for ((void)9; 0; (void)2) ;
+  for (int X = 0; 0; (void)0) ;}
+  void test3()  {switch (0) {case 4: if (0) {case 6: ;} default: ;}}
+  void test4()  {if (0) ; int X; foo: if (0) ;}
+  typedef int t;
+  void test5()  {if (0) ; t x = 0; if (0) ;}
   $ parser -std c11 -atomic-permissive-syntax < struct-recursion.c
-  struct s1 {struct s2  * A;}  ;
-  struct s2 {struct s1  * B;}  ;
-  struct s1  a;
-  struct s2  b;
+  struct s1 {struct s2 * A;} ;
+  struct s2 {struct s1 * B;} ;
+  struct s1 a;
+  struct s2 b;
   $ parser -std c11 -atomic-permissive-syntax < types.c
-  typedef int  X;
-  struct Y {short  X;}  ;
-  typedef struct foo {int  x;}  foo;
-  void  test()  {foo  * foo; foo->x = 0;}
+  typedef int X;
+  struct Y {short X;} ;
+  typedef struct foo {int x;} foo;
+  void test()  {foo * foo; foo->x = 0;}
   $ parser -std c11 -atomic-permissive-syntax < local_typedef.c
-  typedef int  T1;
-  void  f(void  )  {typedef int  * T2; T1  x1; T2  x2; x1 = 0; x2 = 0;}
+  typedef int T1;
+  void f(void)  {typedef int * T2; T1 x1; T2 x2; x1 = 0; x2 = 0;}
   $ parser -std c11 -atomic-permissive-syntax < declaration_ambiguity.c
-  typedef int  T;
-  void  f(void  )  {unsigned int  ; T const ; T  x; unsigned  T; T = 1;}
+  typedef int T;
+  void f(void)  {unsigned int ; T const ; T x; unsigned T; T = 1;}
   $ parser -std c11 -atomic-permissive-syntax < declarator_visibility.c
-  typedef int  T, T1(T  );
-  void  f(void  )  {int  (* T)(T  x) = 0; int  T1 = sizeof ((int  )T1);}
+  typedef int T, T1(T);
+  void f(void)  {int (* T)(T x) = 0; int T1 = sizeof ((int)T1);}
   $ parser -std c11 -atomic-permissive-syntax < enum_shadows_typedef.c
-  typedef int  T;
-  void  f(void  )  {int  x = (int  )(enum {T}  )1; x = (int  )T;}
+  typedef int T;
+  void f(void)  {int x = (int)(enum {T})1; x = (int)T;}
   $ parser -std c11 -atomic-permissive-syntax < enum_constant_visibility.c
-  typedef int  T;
-  void
-  
-  f(void  )
-  
-  {int  x;
-  x = (enum {T, U = T + 1}  )1 + T;
-  int  y = U - T;}
+  typedef int T;
+  void f(void)  {int x; x = (enum {T, U = T + 1})1 + T; int y = U - T;}
   $ parser -std c11 -atomic-permissive-syntax < namespaces.c
-  typedef int  S, T, U;
-  struct S {int  T;}  ;
-  union U {int  x;}  ;
+  typedef int S, T, U;
+  struct S {int T;} ;
+  union U {int x;} ;
   void
+  f(void)
   
-  f(void  )
-  
-  {struct S  s = {.T = 1};
+  {struct S s = {.T = 1};
   T: s.T = 2;
-  union U  u = { 1};
+  union U u = { 1};
   goto T;
-  S  ss = 1;
-  T  tt = 1;
-  U  uu = 1;}
+  S ss = 1;
+  T tt = 1;
+  U uu = 1;}
   $ parser -std c11 -atomic-permissive-syntax < local_scope.c
-  typedef int  T;
-  void  f(void  )  {T  y = 1; if (1) {int  T; T = 1;} T  x = 1;}
+  typedef int T;
+  void f(void)  {T y = 1; if (1) {int T; T = 1;} T x = 1;}
   $ parser -std c11 -atomic-permissive-syntax < block_scope.c
-  typedef int  T;
-  int  x;
-  void  f(void  )  {{T  T; T = 1; typedef int  x;} x = 1; T  u;}
+  typedef int T;
+  int x;
+  void f(void)  {{T T; T = 1; typedef int x;} x = 1; T u;}
   $ parser -std c11 -atomic-permissive-syntax < if_scopes.c
-  typedef int  T, U;
-  int  x;
+  typedef int T, U;
+  int x;
   void
+  f(void)
   
-  f(void  )
-  
-  {if
-  (sizeof(enum
-  {T}
-  
-  ))
-  x
-  =
-  sizeof(enum
-  {U}
-  
-  )
-  +
-  T;
-  else
-  {U  u = (int  )T;}
-  switch (sizeof(enum {U}  )) x = U;
-  T  t;
-  U  u;}
+  {if (sizeof(enum {T})) x = sizeof(enum {U}) + T; else {U u = (int)T;}
+  switch (sizeof(enum {U})) x = U;
+  T t;
+  U u;}
   $ parser -std c11 -atomic-permissive-syntax < loop_scopes.c
-  typedef int  T, U;
-  int  x;
+  typedef int T, U;
+  int x;
   void
+  f(void)
   
-  f(void  )
-  
-  {for (int  T = 0; sizeof(enum {U}  ); ) x = U + T;
-  for (sizeof(enum {U}  ); ; ) x = U + sizeof(enum {T}  );
-  while (sizeof(enum {U}  )) x = U;
-  do x = sizeof(enum {U}  ) + U; while ((U  )1 + sizeof(enum {U}  )) ;
-  T  u3;
-  U  u4;}
+  {for (int T = 0; sizeof(enum {U}); ) x = U + T;
+  for (sizeof(enum {U}); ; ) x = U + sizeof(enum {T});
+  while (sizeof(enum {U})) x = U;
+  do x = sizeof(enum {U}) + U; while ((U)1 + sizeof(enum {U})) ;
+  T u3;
+  U u4;}
   $ parser -std c11 -atomic-permissive-syntax < no_local_scope.c
-  typedef int  T, U, V;
-  int  x;
+  typedef int T, U, V;
+  int x;
   int
+  f(void)
   
-  f(void  )
-  
-  {x = sizeof(enum {T}  );
-  label: x = sizeof(enum {U}  );
-  return sizeof(enum {V}  );
+  {x = sizeof(enum {T});
+  label: x = sizeof(enum {U});
+  return sizeof(enum {V});
   x = T + U + V;}
   $ parser -std c11 -atomic-permissive-syntax < function_parameter_scope.c
-  typedef long  T, U;
-  enum {V}  (* f(T  T, enum {U}  y, int  x[ T + U]))(T  t);
-  T  x[ (U  )V + 1];
+  typedef long T, U;
+  enum {V} (* f(T T, enum {U} y, int x[ T + U]))(T t);
+  T x[ (U)V + 1];
   $ parser -std c11 -atomic-permissive-syntax < function_parameter_scope_extends.c
-  typedef long  T, U;
+  typedef long T, U;
   enum
   {V}
-  
   (*
-  f(T  T,
-  enum {U}  y,
-  int  x[ T + U]))(T  t)
+  f(T T,
+  enum {U} y,
+  int x[ T + U]))(T t)
   
-  {long  l = T + U + V + x[0] + y;
+  {long l = T + U + V + x[0] + y;
   return 0;}
   $ parser -std c11 -atomic-permissive-syntax < dangling_else.c
-  int  f(void  )  {if (0) if (1) return 1; else return 0; return 1;}
+  int f(void)  {if (0) if (1) return 1; else return 0; return 1;}
 SHOULD FAIL:
   $ parser -std c11 -atomic-permissive-syntax < dangling_else_misleading.fail.c
   Fatal error: exception C11parser.Parser.MenhirBasics.Error
   [2]
   $ parser -std c11 -atomic-permissive-syntax < dangling_else_lookahead.c
-  typedef int  T;
-  void  f(void  )  {for (int  T; ; ) if (1) ; T  x; x = 0;}
+  typedef int T;
+  void f(void)  {for (int T; ; ) if (1) ; T x; x = 0;}
   $ parser -std c11 -atomic-permissive-syntax < dangling_else_lookahead.if.c
-  typedef int  T;
-  void  f(void  )  {if (sizeof(enum {T}  ) == 0) ; T  x; x = 0;}
+  typedef int T;
+  void f(void)  {if (sizeof(enum {T}) == 0) ; T x; x = 0;}
   $ parser -std c11 -atomic-permissive-syntax < parameter_declaration_ambiguity.c
-  typedef int  T;
-  void  f(int  x, int  (T  ), int  T);
+  typedef int T;
+  void f(int x, int (T), int T);
   $ parser -std c11 -atomic-permissive-syntax < parameter_declaration_ambiguity.test.c
-  typedef int  T;
-  void  f(int  (T  ), T  x);
+  typedef int T;
+  void f(int (T), T x);
   $ parser -std c11 -atomic-permissive-syntax < bitfield_declaration_ambiguity.c
-  typedef signed int  T;
-  struct S {unsigned  T : 3; T const : 3;}  ;
+  typedef signed int T;
+  struct S {unsigned T : 3; T const : 3;} ;
 SHOULD FAIL (does not because we do not have a semantic analysis):
   $ parser -std c11 -atomic-permissive-syntax < bitfield_declaration_ambiguity.fail.c
-  typedef signed int  T;
-  struct S {T const : 3;}  ;
-  int  f(struct S  s)  {return s.T;}
+  typedef signed int T;
+  struct S {T const : 3;} ;
+  int f(struct S s)  {return s.T;}
   $ parser -std c11 -atomic-permissive-syntax < bitfield_declaration_ambiguity.ok.c
-  typedef signed int  T;
-  struct S {unsigned  T : 3;}  ;
-  int  f(struct S  s)  {return s.T;}
+  typedef signed int T;
+  struct S {unsigned T : 3;} ;
+  int f(struct S s)  {return s.T;}
   $ parser -std c11 -atomic-permissive-syntax < atomic_parenthesis.c
   int _Atomic x;
   $ parser -std c11 -atomic-permissive-syntax < aligned_struct_c18.c
-  struct {char _Alignas(int  ) x;}  ;
+  struct {char _Alignas(int) x;} ;
   $ ls *.c
   aligned_struct_c18.c
   argument_scope.c

@@ -7,6 +7,12 @@ let node f e = f e.t
 let sep lhs sep rhs =
   lhs ^^ sep ^/^ rhs
 
+let (^?^) lhs rhs =
+  match is_empty lhs, is_empty rhs with
+  | true, _ -> rhs
+  | _, true -> lhs
+  | false, false -> lhs ^/^ rhs
+
 let grouped f x = group (f x)
 let spaced_list f = separate_map (break 1) (grouped f)
 let comma_list f = separate_map (comma ^^ break 1) (grouped f)
@@ -100,10 +106,10 @@ and declaration_specifier = function
   | #alignment_specifier as as_ -> alignment_specifier as_
 
 and declaration_specifiers (ts, ds) =
-  type_specifier ts ^/^ spaced_list (node declaration_specifier) ds
+  type_specifier ts ^?^ spaced_list (node declaration_specifier) ds
 
 and specifier_qualifier_list spec quals =
-  type_specifier spec ^/^ spaced_list (node specifier_qualifier) quals
+  type_specifier spec ^?^ spaced_list (node specifier_qualifier) quals
 
 and pointer (Pointer (_, quals, ptr')) =
   !^"*"
@@ -133,7 +139,7 @@ and array_declarator = function
     ^/^ assignment_expression e.t
   | Array_static_expr (_, tqs, e) ->
     !^"static"
-    ^/^ spaced_list (node type_qualifier) tqs
+    ^?^ spaced_list (node type_qualifier) tqs
     ^/^ assignment_expression e.t
   | Array_star (tqs, _) ->
     spaced_list (node type_qualifier) tqs ^^ !^"*"
@@ -183,7 +189,7 @@ and enum_specifier = function
 
 and abstract_declarator = function
   | Abstract_declarator_pointer (ptr, rest) ->
-    pointer ptr ^/^ optional (node abstract_declarator) rest
+    pointer ptr ^?^ optional (node abstract_declarator) rest
   | ad -> direct_abstract_declarator ad
 
 and direct_abstract_declarator = function
@@ -207,11 +213,11 @@ and parameter_declaration = function
     ^/^ declarator vn
   | Parameter_abstract (specs, ad) ->
     declaration_specifiers specs
-    ^/^ optional (node abstract_declarator) ad
+    ^?^ optional (node abstract_declarator) ad
 
 and type_name (Type_name (spec, quals, decl)) =
   specifier_qualifier_list spec quals
-  ^/^ optional (node abstract_declarator) decl
+  ^?^ optional (node abstract_declarator) decl
 
 and primary_expression = function
   | Expression_var v ->
@@ -528,7 +534,7 @@ and block_item = function
 let function_definition (Function_definition (spec, decl, decls, stmt)) =
   declaration_specifiers spec
   ^/^ declarator decl
-  ^/^ spaced_list (node declaration) decls
+  ^?^ spaced_list (node declaration) decls
   ^/^
   let stmts = match stmt.t with
     | Statement_compound stmts -> stmts
