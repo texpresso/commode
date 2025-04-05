@@ -7,14 +7,9 @@ let node f e = f e.t
 let sep lhs sep rhs =
   lhs ^^ sep ^/^ rhs
 
-let sep_list sep_ f = function
-  | [] -> empty
-  | x :: xs ->
-    List.fold_left
-      (fun lhs rhs -> sep lhs sep_ (group (f rhs)))
-      (group (f x)) xs
-
-let comma_list f xs = sep_list !^"," f xs
+let grouped f x = group (f x)
+let spaced_list f = separate_map (break 1) (grouped f)
+let comma_list f = separate_map (comma ^^ break 1) (grouped f)
 
 let optional ?(default=empty) f = function
   | None -> default
@@ -38,8 +33,7 @@ let struct_or_union = function
 let string_literal (Str_literal s) =
   string s
 
-let string_literals ss =
-  sep_list empty (node string_literal) ss
+let string_literals = spaced_list (node string_literal)
 
 let type_qualifier = function
   | `const    -> !^"const"
@@ -97,8 +91,7 @@ and type_specifier_unique = function
 
 and type_specifier = function
   | Ts_unique tsu -> type_specifier_unique tsu.t
-  | Ts_nonunique tsnu ->
-    sep_list empty (node type_specifier_nonunique) tsnu
+  | Ts_nonunique tsnu -> spaced_list (node type_specifier_nonunique) tsnu
 
 and declaration_specifier = function
   | #storage_class_specifier as scs -> storage_class_specifier scs
@@ -107,14 +100,14 @@ and declaration_specifier = function
   | #alignment_specifier as as_ -> alignment_specifier as_
 
 and declaration_specifiers (ts, ds) =
-  type_specifier ts ^/^ sep_list empty (node declaration_specifier) ds
+  type_specifier ts ^/^ spaced_list (node declaration_specifier) ds
 
 and specifier_qualifier_list spec quals =
-  type_specifier spec ^/^ sep_list empty (node specifier_qualifier) quals
+  type_specifier spec ^/^ spaced_list (node specifier_qualifier) quals
 
 and pointer (Pointer (_, quals, ptr')) =
   !^"*"
-  ^^ sep_list empty (node type_qualifier) quals
+  ^^ spaced_list (node type_qualifier) quals
   ^^ optional pointer ptr'
 
 and declarator = function
@@ -134,16 +127,16 @@ and direct_declarator = function
 
 and array_declarator = function
   | Array_simple tqs ->
-    sep_list empty (node type_qualifier) tqs
+    spaced_list (node type_qualifier) tqs
   | Array_expr (tqs, e) ->
-    sep_list empty (node type_qualifier) tqs
+    spaced_list (node type_qualifier) tqs
     ^/^ assignment_expression e.t
   | Array_static_expr (_, tqs, e) ->
     !^"static"
-    ^/^ sep_list empty (node type_qualifier) tqs
+    ^/^ spaced_list (node type_qualifier) tqs
     ^/^ assignment_expression e.t
   | Array_star (tqs, _) ->
-    sep_list empty (node type_qualifier) tqs ^^ !^"*"
+    spaced_list (node type_qualifier) tqs ^^ !^"*"
 
 and struct_declarator = function
   | Field_declarator d -> declarator d
@@ -159,7 +152,7 @@ and struct_declaration = function
     static_assert_declaration e
 
 and struct_declaration_list xs =
-  sep_list empty struct_declaration xs
+  spaced_list struct_declaration xs
 
 and struct_or_union_specifier = function
   | Struct_def (su, None, sd) ->
@@ -424,7 +417,7 @@ and initializer_ {init_designator; init_expr} =
 
 and designation = function
   | [] -> empty
-  | xs -> sep_list empty (node designator) xs ^/^ !^"="
+  | xs -> spaced_list (node designator) xs ^/^ !^"="
 
 and c_initializer = function
   | Init_expr e -> assignment_expression e.t
@@ -524,7 +517,7 @@ let rec statement ~followed_by_else = function
   | Statement_declaration _ -> invalid_arg "declaration allowed only in compound statement"
 
 and compound_statement bis =
-  braces (sep_list empty (node block_item) bis)
+  braces (spaced_list (node block_item) bis)
 
 and block_item = function
   | Statement_declaration d -> declaration d.t
@@ -535,7 +528,7 @@ and block_item = function
 let function_definition (Function_definition (spec, decl, decls, stmt)) =
   declaration_specifiers spec
   ^/^ declarator decl
-  ^/^ sep_list empty (node declaration) decls
+  ^/^ spaced_list (node declaration) decls
   ^/^
   let stmts = match stmt.t with
     | Statement_compound stmts -> stmts
@@ -548,4 +541,4 @@ let external_declaration = function
   | Top_declaration td -> declaration td.t
 
 let translation_unit_file tu =
-  sep_list empty (node external_declaration) tu
+  spaced_list (node external_declaration) tu
