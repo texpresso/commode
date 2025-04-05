@@ -138,8 +138,8 @@ rule initial = parse
   | decimal_floating_constant     { CONSTANT (Cst_decimal_float (Lexing.lexeme lexbuf)) }
   | hexadecimal_floating_constant { CONSTANT (Cst_hexadecimal_float (Lexing.lexeme lexbuf)) }
   | preprocessing_number          { failwith "These characters form a preprocessor number, but not a constant" }
-  | (['L' 'u' 'U']|"") "'"        { char_literal lexbuf; CONSTANT (Cst_char "FIXME") }
-  | (['L' 'u' 'U']|""|"u8") "\""  { string_literal lexbuf; STRING_LITERAL (Str_literal "FIXME") }
+  | (['L' 'u' 'U']|"") "'"        { let b = Buffer.create 7 in Buffer.add_string b (Lexing.lexeme lexbuf); char_literal b lexbuf; CONSTANT (Cst_char (Buffer.contents b)) }
+  | (['L' 'u' 'U']|""|"u8") "\""  { let b = Buffer.create 7 in Buffer.add_string b (Lexing.lexeme lexbuf); string_literal b lexbuf; STRING_LITERAL (Str_literal (Buffer.contents b)) }
   | "..."                         { ELLIPSIS }
   | "+="                          { ADD_ASSIGN }
   | "-="                          { SUB_ASSIGN }
@@ -240,23 +240,23 @@ and initial_linebegin = parse
   | '#' | "%:"                    { hash lexbuf }
   | ""                            { initial lexbuf }
 
-and char = parse
-  | simple_escape_sequence        { }
-  | octal_escape_sequence         { }
-  | hexadecimal_escape_sequence   { }
-  | universal_character_name      { }
+and char b = parse
+  | simple_escape_sequence        { Buffer.add_string b (Lexing.lexeme lexbuf) }
+  | octal_escape_sequence         { Buffer.add_string b (Lexing.lexeme lexbuf) }
+  | hexadecimal_escape_sequence   { Buffer.add_string b (Lexing.lexeme lexbuf) }
+  | universal_character_name      { Buffer.add_string b (Lexing.lexeme lexbuf) }
   | '\\' _                        { failwith "incorrect escape sequence" }
-  | _                             { }
+  | _ as c                        { Buffer.add_char b c }
 
-and char_literal = parse
-  | '\''       { }
+and char_literal b = parse
+  | '\''       { Buffer.add_char b '\'' }
   | '\n' | eof { failwith "missing terminating \"'\" character" }
-  | ""         { char lexbuf; char_literal lexbuf }
+  | ""         { char b lexbuf; char_literal b lexbuf }
 
-and string_literal = parse
-  | '\"'       { }
+and string_literal b = parse
+  | '\"'       { Buffer.add_char b '\'' }
   | '\n' | eof { failwith "missing terminating '\"' character" }
-  | ""         { char lexbuf; string_literal lexbuf }
+  | ""         { char b lexbuf; string_literal b lexbuf }
 
 (* We assume gcc -E syntax but try to tolerate variations. *)
 and hash = parse
