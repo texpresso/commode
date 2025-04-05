@@ -8,4 +8,4 @@
  (name typer)
  (public_name typer)
  (modules typer)
- (libraries c11parser strongenv))
+ (libraries c11parser))
