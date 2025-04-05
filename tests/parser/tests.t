@@ -55,8 +55,7 @@
   $ parser -std c11 -atomic-permissive-syntax < c-namespace.c
   void bla1() {struct XXX ; int XXX;}
   $ parser -std c11 -atomic-permissive-syntax < control-scope.c
-  int
-  f(int z)
+  int f(int z)
   {if (z + sizeof(enum {a})) return 1 + sizeof(enum {a});
   return 0;}
   $ parser -std c11 -atomic-permissive-syntax < declarators.c
@@ -81,8 +80,7 @@
   struct foo {int arr[ 10];} ;
   struct foo Y[ 10] = {[4] .arr [2] = 4};
   $ parser -std c11 -atomic-permissive-syntax < expressions.c
-  void
-  test1()
+  void test1()
   {if (sizeof (int){ 1}) {}
   if (sizeof(int)) {}
   (void)(int)4;
@@ -92,8 +90,7 @@
   int test3(int a, int b, int c) {return a = b = c;}
   int test4() {test4(); return 0;}
   struct X0 {struct {struct {int c[ 10][ 9];} b;} a;} ;
-  void
-  test_sizeof()
+  void test_sizeof()
   {int arr[ 10];
   (void)sizeof arr[0];
   (void)sizeof arr[0];
@@ -101,20 +98,18 @@
   $ parser -std c11 -atomic-permissive-syntax < long-long-struct.c
   typedef struct {long long foo;} mystruct;
   $ parser -std c11 -atomic-permissive-syntax < function-decls.c
-  void
-  foo()
+  void foo()
   {int X;
   X = sizeof(void (* (*)())());
   X = sizeof(int (*)(int, float, ...));
   X = sizeof(void (* (int arga, void (* argb)(double Y)))(void * Z));}
   $ parser -std c11 -atomic-permissive-syntax < statements.c
   void test1() {{; {; ;}} ; ;}
-  void
-  test2()
+  void test2()
   {if (0) {if (1) {}} else {}
   do {} while (0) ;
   while (0) while (0) do ; while (0) ;
-  for ((void)0; 0; (void)0) for (; ; ) for ((void)9; 0; (void)2) ;
+  for ((void)0; 0; (void)0) for (; ;) for ((void)9; 0; (void)2) ;
   for (int X = 0; 0; (void)0) ;}
   void test3() {switch (0) {case 4: if (0) {case 6: ;} default: ;}}
   void test4() {if (0) ; int X; foo: if (0) ;}
@@ -149,8 +144,7 @@
   typedef int S, T, U;
   struct S {int T;} ;
   union U {int x;} ;
-  void
-  f(void)
+  void f(void)
   {struct S s = {.T = 1};
   T: s.T = 2;
   union U u = { 1};
@@ -168,8 +162,7 @@
   $ parser -std c11 -atomic-permissive-syntax < if_scopes.c
   typedef int T, U;
   int x;
-  void
-  f(void)
+  void f(void)
   {if (sizeof(enum {T})) x = sizeof(enum {U}) + T; else {U u = (int)T;}
   switch (sizeof(enum {U})) x = U;
   T t;
@@ -177,10 +170,9 @@
   $ parser -std c11 -atomic-permissive-syntax < loop_scopes.c
   typedef int T, U;
   int x;
-  void
-  f(void)
-  {for (int T = 0; sizeof(enum {U}); ) x = U + T;
-  for (sizeof(enum {U}); ; ) x = U + sizeof(enum {T});
+  void f(void)
+  {for (int T = 0; sizeof(enum {U});) x = U + T;
+  for (sizeof(enum {U}); ;) x = U + sizeof(enum {T});
   while (sizeof(enum {U})) x = U;
   do x = sizeof(enum {U}) + U; while ((U)1 + sizeof(enum {U})) ;
   T u3;
@@ -188,8 +180,7 @@
   $ parser -std c11 -atomic-permissive-syntax < no_local_scope.c
   typedef int T, U, V;
   int x;
-  int
-  f(void)
+  int f(void)
   {x = sizeof(enum {T});
   label: x = sizeof(enum {U});
   return sizeof(enum {V});
@@ -200,12 +191,7 @@
   T x[ (U)V + 1];
   $ parser -std c11 -atomic-permissive-syntax < function_parameter_scope_extends.c
   typedef long T, U;
-  enum
-  {V}
-  (*
-  f(T T,
-  enum {U} y,
-  int x[ T + U]))(T t)
+  enum {V} (* f(T T, enum {U} y, int x[ T + U]))(T t)
   {long l = T + U + V + x[0] + y;
   return 0;}
   $ parser -std c11 -atomic-permissive-syntax < dangling_else.c
@@ -216,7 +202,7 @@ SHOULD FAIL:
   [2]
   $ parser -std c11 -atomic-permissive-syntax < dangling_else_lookahead.c
   typedef int T;
-  void f(void) {for (int T; ; ) if (1) ; T x; x = 0;}
+  void f(void) {for (int T; ;) if (1) ; T x; x = 0;}
   $ parser -std c11 -atomic-permissive-syntax < dangling_else_lookahead.if.c
   typedef int T;
   void f(void) {if (sizeof(enum {T}) == 0) ; T x; x = 0;}

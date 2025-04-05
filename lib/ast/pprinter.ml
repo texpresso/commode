@@ -492,14 +492,14 @@ let rec statement ~followed_by_else = function
     !^"while" ^/^ parens (expression cond.t) ^/^ !^";"
   | Statement_for {pre; cond; post; body} ->
     !^"for" ^/^ parens (
-      optional (node expression) pre ^^ !^";" ^/^
-      optional (node expression) cond ^^ !^";" ^/^
+      optional (node expression) pre ^^ !^";" ^?^
+      optional (node expression) cond ^^ !^";" ^?^
       optional (node expression) post
     ) ^/^ statement ~followed_by_else body.t
   | Statement_for_decl {decl; cond; post; body} ->
     !^"for" ^/^ parens (
-      declaration decl.t ^/^
-      optional (node expression) cond ^^ !^";" ^/^
+      declaration decl.t ^?^
+      optional (node expression) cond ^^ !^";" ^?^
       optional (node expression) post
     ) ^/^ statement ~followed_by_else body.t
   (* selection_statement *)
@@ -532,10 +532,11 @@ and block_item = function
 (* Translation unit *)
 
 let function_definition (Function_definition (spec, decl, decls, stmt)) =
-  declaration_specifiers spec
-  ^/^ declarator decl
-  ^?^ spaced_list (node declaration) decls
-  ^?^
+  group (
+    declaration_specifiers spec
+    ^/^ declarator decl
+    ^?^ spaced_list (node declaration) decls
+  ) ^/^
   let stmts = match stmt.t with
     | Statement_compound stmts -> stmts
     | _ -> [stmt]
