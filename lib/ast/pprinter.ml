@@ -448,7 +448,7 @@ let rec declaration = function
     ^/^ init_declarator_list init
     ^^ !^";"
   | Declaration_typedef (specs, init) ->
-    !^"typedef" ^^ declaration_specifiers specs
+    !^"typedef" ^/^ declaration_specifiers specs
     ^/^ init_declarator_list init
     ^^ !^";"
   | Declaration_static_assert sad ->
