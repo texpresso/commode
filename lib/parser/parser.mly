@@ -316,18 +316,18 @@ postfix_expression: primary_expression | inode(postfix_expression_) { $1 }
     { Expression_dot ($1, $3) }
 | postfix_expression "->" general_identifier
     { Expression_arrow ($1, $3) }
-| postfix_expression inode("++" {U_post_inc})
+| postfix_expression inode("++" {`U_post_inc})
     { Expression_unary_op ($2, $1) }
-| postfix_expression inode("--" {U_post_dec})
+| postfix_expression inode("--" {`U_post_dec})
     { Expression_unary_op ($2, $1) }
 | "(" type_name ")" "{" comma_list_comma(inode(initializer_)) "}"
     { Expression_initializer ($2, $5) }
 
 unary_expression: postfix_expression | inode(unary_expression_) { $1 }
 %inline unary_expression_:
-| inode("++" {U_pre_inc}) unary_expression
+| inode("++" {`U_pre_inc}) unary_expression
     { Expression_unary_op ($1, $2) }
-| inode("--" {U_pre_dec}) unary_expression
+| inode("--" {`U_pre_dec}) unary_expression
     { Expression_unary_op ($1, $2) }
 | inode(unary_operator) cast_expression
     { Expression_unary_op ($1, $2) }
@@ -339,12 +339,12 @@ unary_expression: postfix_expression | inode(unary_expression_) { $1 }
     { Expression_alignof_type $3 }
 
 unary_operator:
-| "&" { U_address_of }
-| "*" { U_dereference }
-| "+" { U_plus }
-| "-" { U_minus }
-| "~" { U_bitwise_negation }
-| "!" { U_logical_negation }
+| "&" { `U_address_of }
+| "*" { `U_dereference }
+| "+" { `U_plus }
+| "-" { `U_minus }
+| "~" { `U_bitwise_negation }
+| "!" { `U_logical_negation }
 
 cast_expression: unary_expression | inode(cast_expression_) { $1 }
 %inline cast_expression_:
@@ -352,9 +352,9 @@ cast_expression: unary_expression | inode(cast_expression_) { $1 }
     { Expression_cast ($2, $4) }
 
 multiplicative_operator:
-| "*" { B_multiply }
-| "/" { B_divise }
-| "%" { B_modulus }
+| "*" { `B_multiply }
+| "/" { `B_divise }
+| "%" { `B_modulus }
 
 multiplicative_expression:
   cast_expression | inode(multiplicative_expression_) { $1 }
@@ -363,8 +363,8 @@ multiplicative_expression:
     { Expression_binary_op ($2, $1, $3) }
 
 additive_operator:
-| "+" { B_add }
-| "-" { B_subtract }
+| "+" { `B_add }
+| "-" { `B_subtract }
 
 additive_expression:
   multiplicative_expression | inode(additive_expression_) { $1 }
@@ -373,8 +373,8 @@ additive_expression:
     { Expression_binary_op ($2, $1, $3) }
 
 shift_operator:
-| "<<" { B_shift_left }
-| ">>" { B_shift_right }
+| "<<" { `B_shift_left }
+| ">>" { `B_shift_right }
 
 shift_expression: additive_expression | inode(shift_expression_) { $1 }
 %inline shift_expression_:
@@ -382,10 +382,10 @@ shift_expression: additive_expression | inode(shift_expression_) { $1 }
     { Expression_binary_op ($2, $1, $3) }
 
 relational_operator:
-| "<"  { R_less }
-| ">"  { R_greater }
-| "<=" { R_less_or_equal }
-| ">=" { R_greater_or_equal }
+| "<"  { `R_less }
+| ">"  { `R_greater }
+| "<=" { `R_less_or_equal }
+| ">=" { `R_greater_or_equal }
 
 relational_expression: shift_expression | inode(relational_expression_) { $1 }
 %inline relational_expression_:
@@ -393,8 +393,8 @@ relational_expression: shift_expression | inode(relational_expression_) { $1 }
     { Expression_relation_op ($2, $1, $3) }
 
 equality_operator:
-| "==" { R_equal }
-| "!=" { R_not_equal }
+| "==" { `R_equal }
+| "!=" { `R_not_equal }
 
 equality_expression: relational_expression | inode(equality_expression_) { $1 }
 %inline equality_expression_:
@@ -403,30 +403,30 @@ equality_expression: relational_expression | inode(equality_expression_) { $1 }
 
 and_expression: equality_expression | inode(and_expression_) { $1 }
 %inline and_expression_:
-| and_expression inode("&" {B_bitwise_and}) equality_expression
+| and_expression inode("&" {`B_bitwise_and}) equality_expression
     { Expression_binary_op ($2, $1, $3) }
 
 exclusive_or_expression: and_expression | inode(exclusive_or_expression_) { $1 }
 %inline exclusive_or_expression_:
-| exclusive_or_expression inode("^" {B_bitwise_xor}) and_expression
+| exclusive_or_expression inode("^" {`B_bitwise_xor}) and_expression
     { Expression_binary_op ($2, $1, $3) }
 
 inclusive_or_expression:
   exclusive_or_expression | inode(inclusive_or_expression_) { $1 }
 %inline inclusive_or_expression_:
-| inclusive_or_expression inode("|" {B_bitwise_or}) exclusive_or_expression
+| inclusive_or_expression inode("|" {`B_bitwise_or}) exclusive_or_expression
     { Expression_binary_op ($2, $1, $3) }
 
 logical_and_expression:
   inclusive_or_expression | inode(logical_and_expression_) { $1 }
 %inline logical_and_expression_:
-| logical_and_expression inode("&&" {R_logical_and}) inclusive_or_expression
+| logical_and_expression inode("&&" {`R_logical_and}) inclusive_or_expression
     { Expression_relation_op ($2, $1, $3) }
 
 logical_or_expression:
   logical_and_expression | inode(logical_or_expression_) { $1 }
 %inline logical_or_expression_:
-| logical_or_expression inode("||" {R_logical_or}) logical_and_expression
+| logical_or_expression inode("||" {`R_logical_or}) logical_and_expression
     { Expression_relation_op ($2, $1, $3) }
 
 conditional_expression:
@@ -442,17 +442,17 @@ assignment_expression:
     { Expression_assignment ($1, $2, $3) }
 
 assignment_operator:
-| "="   { None               }
-| "*="  { Some B_multiply    }
-| "/="  { Some B_divise      }
-| "%="  { Some B_modulus     }
-| "+="  { Some B_add         }
-| "-="  { Some B_subtract    }
-| "<<=" { Some B_shift_left  }
-| ">>=" { Some B_shift_right }
-| "&="  { Some B_bitwise_and }
-| "^="  { Some B_bitwise_xor }
-| "|="  { Some B_bitwise_or  }
+| "="   { None                }
+| "*="  { Some `B_multiply    }
+| "/="  { Some `B_divise      }
+| "%="  { Some `B_modulus     }
+| "+="  { Some `B_add         }
+| "-="  { Some `B_subtract    }
+| "<<=" { Some `B_shift_left  }
+| ">>=" { Some `B_shift_right }
+| "&="  { Some `B_bitwise_and }
+| "^="  { Some `B_bitwise_xor }
+| "|="  { Some `B_bitwise_or  }
 
 expression: assignment_expression | inode(expression_) { $1 }
 %inline expression_:

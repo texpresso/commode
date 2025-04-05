@@ -254,18 +254,18 @@ and postfix_expression = function
     postfix_expression e.t ^^ !^"." ^^ general_identifier id.t
   | Expression_arrow (e, id) ->
     postfix_expression e.t ^^ !^"->" ^^ general_identifier id.t
-  | Expression_unary_op ({t = U_post_inc; _}, e) ->
+  | Expression_unary_op ({t = `U_post_inc; _}, e) ->
     postfix_expression e.t ^^ !^"++"
-  | Expression_unary_op ({t = U_post_dec; _}, e) ->
+  | Expression_unary_op ({t = `U_post_dec; _}, e) ->
     postfix_expression e.t ^^ !^"--"
   | Expression_initializer (typ, inits) ->
     parens (type_name typ.t) ^^ braces (comma_list (node initializer_) inits)
   | e -> primary_expression e
 
 and unary_expression = function
-  | Expression_unary_op ({t = U_pre_inc; _}, e) ->
+  | Expression_unary_op ({t = `U_pre_inc; _}, e) ->
     !^"++" ^^ unary_expression e.t
-  | Expression_unary_op ({t = U_pre_dec; _}, e) ->
+  | Expression_unary_op ({t = `U_pre_dec; _}, e) ->
     !^"--" ^^ unary_expression e.t
   | Expression_unary_op (op, e) ->
     unary_operator op.t ^^ cast_expression e.t
@@ -278,12 +278,12 @@ and unary_expression = function
   | e -> postfix_expression e
 
 and unary_operator = function
-  | U_address_of       -> !^"&"
-  | U_dereference      -> !^"*"
-  | U_plus             -> !^"+"
-  | U_minus            -> !^"-"
-  | U_bitwise_negation -> !^"~"
-  | U_logical_negation -> !^"!"
+  | `U_address_of       -> !^"&"
+  | `U_dereference      -> !^"*"
+  | `U_plus             -> !^"+"
+  | `U_minus            -> !^"-"
+  | `U_bitwise_negation -> !^"~"
+  | `U_logical_negation -> !^"!"
   | _ -> failwith "FIXME"
 
 and cast_expression = function
@@ -292,9 +292,9 @@ and cast_expression = function
   | e -> unary_expression e
 
 and multiplicative_operator = function
-  | B_multiply -> !^"*"
-  | B_divise   -> !^"/"
-  | B_modulus  -> !^"%"
+  | `B_multiply -> !^"*"
+  | `B_divise   -> !^"/"
+  | `B_modulus  -> !^"%"
   | _ -> failwith "FIXME"
 
 and multiplicative_expression = function
@@ -305,8 +305,8 @@ and multiplicative_expression = function
   | e -> cast_expression e
 
 and additive_operator = function
-  | B_add      -> !^"+"
-  | B_subtract -> !^"-"
+  | `B_add      -> !^"+"
+  | `B_subtract -> !^"-"
   | _ -> failwith "FIXME"
 
 and additive_expression = function
@@ -317,8 +317,8 @@ and additive_expression = function
   | e -> multiplicative_expression e
 
 and shift_operator = function
-  | B_shift_left  -> !^"<<"
-  | B_shift_right -> !^">>"
+  | `B_shift_left  -> !^"<<"
+  | `B_shift_right -> !^">>"
   | _ -> failwith "FIXME"
 
 and shift_expression = function
@@ -329,10 +329,10 @@ and shift_expression = function
   | e -> additive_expression e
 
 and relational_operator = function
-  | R_less             -> !^"<"
-  | R_greater          -> !^">"
-  | R_less_or_equal    -> !^"<="
-  | R_greater_or_equal -> !^">="
+  | `R_less             -> !^"<"
+  | `R_greater          -> !^">"
+  | `R_less_or_equal    -> !^"<="
+  | `R_greater_or_equal -> !^">="
   | _ -> failwith "FIXME"
 
 and relational_expression = function
@@ -343,8 +343,8 @@ and relational_expression = function
   | e -> shift_expression e
 
 and equality_operator = function
-  | R_equal     -> !^"=="
-  | R_not_equal -> !^"!="
+  | `R_equal     -> !^"=="
+  | `R_not_equal -> !^"!="
   | _ -> failwith "FIXME"
 
 and equality_expression = function
@@ -355,35 +355,35 @@ and equality_expression = function
   | e -> relational_expression e
 
 and and_expression = function
-  | Expression_binary_op ({t = B_bitwise_and; _}, lhs, rhs) ->
+  | Expression_binary_op ({t = `B_bitwise_and; _}, lhs, rhs) ->
     and_expression lhs.t
     ^/^ !^"&"
     ^/^ equality_expression rhs.t
   | e -> equality_expression e
 
 and exclusive_or_expression = function
-  | Expression_binary_op ({t = B_bitwise_xor; _}, lhs, rhs) ->
+  | Expression_binary_op ({t = `B_bitwise_xor; _}, lhs, rhs) ->
     exclusive_or_expression lhs.t
     ^/^ !^"^"
     ^/^ and_expression rhs.t
   | e -> and_expression e
 
 and inclusive_or_expression = function
-  | Expression_binary_op ({t = B_bitwise_or; _}, lhs, rhs) ->
+  | Expression_binary_op ({t = `B_bitwise_or; _}, lhs, rhs) ->
     inclusive_or_expression lhs.t
     ^/^ !^"|"
     ^/^ exclusive_or_expression rhs.t
   | e -> exclusive_or_expression e
 
 and logical_and_expression = function
-  | Expression_relation_op ({t = R_logical_and; _}, lhs, rhs) ->
+  | Expression_relation_op ({t = `R_logical_and; _}, lhs, rhs) ->
     logical_and_expression lhs.t
     ^/^ !^"&&"
     ^/^ inclusive_or_expression rhs.t
   | e -> inclusive_or_expression e
 
 and logical_or_expression = function
-  | Expression_relation_op ({t = R_logical_or; _}, lhs, rhs)  ->
+  | Expression_relation_op ({t = `R_logical_or; _}, lhs, rhs)  ->
     logical_or_expression lhs.t
     ^/^ !^"||"
     ^/^ logical_and_expression rhs.t
@@ -407,16 +407,16 @@ and assignment_expression = function
 
 and assignment_operator = function
   | None               -> !^"="
-  | Some B_multiply    -> !^"*="
-  | Some B_divise      -> !^"/="
-  | Some B_modulus     -> !^"%="
-  | Some B_add         -> !^"+="
-  | Some B_subtract    -> !^"-="
-  | Some B_shift_left  -> !^"<<="
-  | Some B_shift_right -> !^">>="
-  | Some B_bitwise_and -> !^"&="
-  | Some B_bitwise_xor -> !^"^="
-  | Some B_bitwise_or  -> !^"|="
+  | Some `B_multiply    -> !^"*="
+  | Some `B_divise      -> !^"/="
+  | Some `B_modulus     -> !^"%="
+  | Some `B_add         -> !^"+="
+  | Some `B_subtract    -> !^"-="
+  | Some `B_shift_left  -> !^"<<="
+  | Some `B_shift_right -> !^">>="
+  | Some `B_bitwise_and -> !^"&="
+  | Some `B_bitwise_xor -> !^"^="
+  | Some `B_bitwise_or  -> !^"|="
 
 and expression = function
   | Expression_comma (lhs, rhs) ->
