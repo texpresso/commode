@@ -30,7 +30,7 @@ type ty_ =
   | TY_ARRAY of {
       base: ty;
       (* the length of the array or [None] for a "flexible array member" *)
-      length: int option;
+      length: const_expr option;
     }
   | TY_VLA of { base: ty; len: expr; }
   | TY_COMPOUND of {
@@ -73,10 +73,7 @@ and expr = {
   ty: ty;
 }
 
-and const = {
-  expr: expr;
-  value: int64;
-}
+and const_expr = expr
 
 and bin_op =
   | BIN_ADD
@@ -136,7 +133,7 @@ and stmt_ =
   | St_for
   | St_do
   | St_switch of { scrutinee: expr; body: stmt }
-  | St_case of { case: const; body: stmt }
+  | St_case of { case: const_expr; body: stmt }
   | St_block of stmt list
   | St_goto
   | St_goto_expr
@@ -280,9 +277,9 @@ module Ty = struct
   let func_type func_ty =
     mk ~align:1 ~size:1 (TY_FUNC func_ty)
 
-  let array_of base len =
+  (*let array_of base len =
     mk (TY_ARRAY {base; length = Some len})
-      ~align:base.align ~size:(base.size * len)
+      ~align:base.align ~size:(base.size * len)*)
 
   let vla_of base len =
     mk (TY_VLA {base; len}) ~align:8 ~size:8
@@ -584,7 +581,7 @@ module Eval = struct
     | _ -> failwith "invalid initializer"
 end
 
-let rec transl_stmt ctx (stmt : P.statement) : stmt =
+(*let rec transl_stmt ctx (stmt : P.statement) : stmt =
   match stmt.t with
   | Statement_return None ->
     St_return None
@@ -859,3 +856,4 @@ and transl_const ctx expr : const =
 
   return expr_stmt(rest, tok);
 }
+*)

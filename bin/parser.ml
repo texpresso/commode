@@ -68,4 +68,6 @@ let _ =
             usage_msg;
   let lexbuf = Lexing.from_channel stdin in
   Context.with_context @@ fun () ->
-  !parser lexer lexbuf
+  let ast = !parser lexer lexbuf in
+  let doc = Ast.Pprinter.translation_unit_file ast in
+  PPrint.ToChannel.pretty 0.9 80 stdout doc

@@ -11,8 +11,8 @@ let sep_list sep_ f = function
   | [] -> empty
   | x :: xs ->
     List.fold_left
-      (fun lhs rhs -> sep lhs sep_ (f rhs))
-      (f x) xs
+      (fun lhs rhs -> sep lhs sep_ (group (f rhs)))
+      (group (f x)) xs
 
 let comma_list f xs = sep_list !^"," f xs
 
@@ -26,6 +26,10 @@ let typedef_name = name
 let typedef_name_spec = typedef_name
 let var_name = name
 let general_identifier = name
+
+let constant ( Cst_char s | Cst_decimal_float s
+             | Cst_hexadecimal_float s | Cst_integer s ) =
+  string s
 
 let struct_or_union = function
   | `Struct -> !^"struct"
@@ -217,12 +221,12 @@ and type_name (Type_name (spec, quals, decl)) =
   ^/^ optional (node abstract_declarator) decl
 
 and primary_expression = function
-  | Expression_var _v ->
-    failwith "TODO"
-  | Expression_constant _c ->
-    failwith "TODO"
-  | Expression_string _s ->
-    failwith "TODO"
+  | Expression_var v ->
+    string v.t
+  | Expression_constant c ->
+    constant c.t
+  | Expression_string s ->
+    string_literals s
   | Expression_generic_selection (e, cases) ->
     generic_selection e cases
   | e ->

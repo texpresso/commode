@@ -2,7 +2,7 @@
  (name parser)
  (public_name parser)
  (modules parser)
- (libraries c11parser))
+ (libraries c11parser pprint))
 
 (executable
  (name typer)
