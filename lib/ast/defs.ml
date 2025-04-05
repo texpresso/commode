@@ -6,11 +6,7 @@ type 'a node = {
 }
 [@@deriving show { with_path = false }]
 
-type unary_op = [
-  | `U_pre_inc
-  | `U_pre_dec
-  | `U_post_inc
-  | `U_post_dec
+type other_unary_op = [
   | `U_address_of
   | `U_dereference
   | `U_plus
@@ -19,37 +15,62 @@ type unary_op = [
   | `U_logical_negation
 ] [@@deriving show { with_path = false }]
 
-type binary_op = [
+type unary_op = [
+  | `U_pre_inc
+  | `U_pre_dec
+  | `U_post_inc
+  | `U_post_dec
+  | other_unary_op
+] [@@deriving show { with_path = false }]
+
+type additive_op = [
   | `B_add
   | `B_subtract
+] [@@deriving show { with_path = false }]
+
+type multiplicative_op = [
   | `B_multiply
   | `B_divise
   | `B_modulus
+] [@@deriving show { with_path = false }]
+
+type shift_op = [
   | `B_shift_left
   | `B_shift_right
+] [@@deriving show { with_path = false }]
+
+type binary_op = [
   | `B_bitwise_and
   | `B_bitwise_xor
   | `B_bitwise_or
-]
-[@@deriving show { with_path = false }]
+  | additive_op
+  | multiplicative_op
+  | shift_op
+] [@@deriving show { with_path = false }]
 
-type relation_op = [
+type order_op = [
   | `R_less
   | `R_less_or_equal
   | `R_greater
   | `R_greater_or_equal
+] [@@deriving show { with_path = false }]
+
+type equality_op = [
   | `R_equal
   | `R_not_equal
+] [@@deriving show { with_path = false }]
+
+type relation_op = [
   | `R_logical_and
   | `R_logical_or
-]
-[@@deriving show { with_path = false }]
+  | order_op
+  | equality_op
+] [@@deriving show { with_path = false }]
 
 type function_specifier = [
   | `inline
   | `_Noreturn
-]
-[@@deriving show { with_path = false }]
+] [@@deriving show { with_path = false }]
 
 type storage_class_specifier = [
   | `extern
@@ -57,14 +78,12 @@ type storage_class_specifier = [
   | `_Thread_local
   | `auto
   | `register
-]
-[@@deriving show { with_path = false }]
+] [@@deriving show { with_path = false }]
 
 type ('exp, 'typ) alignment_specifier = [
   | `Align_as_expr of 'exp
   | `Align_as_type of 'typ
-]
-[@@deriving show { with_path = false }]
+] [@@deriving show { with_path = false }]
 
 type type_spec = [
   | `char
@@ -76,16 +95,14 @@ type type_spec = [
   | `signed
   | `unsigned
   | `_Complex
-]
-[@@deriving show { with_path = false }]
+] [@@deriving show { with_path = false }]
 
 type type_qualifier = [
   | `const
   | `restrict
   | `volatile
   | `_Atomic
-]
-[@@deriving show { with_path = false }]
+] [@@deriving show { with_path = false }]
 
 type constant =
   | Cst_char of string

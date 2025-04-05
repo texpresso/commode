@@ -267,8 +267,8 @@ and unary_expression = function
     !^"++" ^^ unary_expression e.t
   | Expression_unary_op ({t = `U_pre_dec; _}, e) ->
     !^"--" ^^ unary_expression e.t
-  | Expression_unary_op (op, e) ->
-    unary_operator op.t ^^ cast_expression e.t
+  | Expression_unary_op ({t = #other_unary_op as op; _}, e) ->
+    other_unary_operator op ^^ cast_expression e.t
   | Expression_sizeof_expr e ->
     !^"sizeof" ^/^ unary_expression e.t
   | Expression_sizeof_type typ ->
@@ -277,80 +277,74 @@ and unary_expression = function
     !^"_Alignof" ^^ parens (type_name typ.t)
   | e -> postfix_expression e
 
-and unary_operator = function
+and other_unary_operator : other_unary_op -> document = function
   | `U_address_of       -> !^"&"
   | `U_dereference      -> !^"*"
   | `U_plus             -> !^"+"
   | `U_minus            -> !^"-"
   | `U_bitwise_negation -> !^"~"
   | `U_logical_negation -> !^"!"
-  | _ -> failwith "FIXME"
 
 and cast_expression = function
   | Expression_cast (typ, e) ->
     parens (type_name typ.t) ^^ cast_expression e.t
   | e -> unary_expression e
 
-and multiplicative_operator = function
+and multiplicative_operator : multiplicative_op -> document = function
   | `B_multiply -> !^"*"
   | `B_divise   -> !^"/"
   | `B_modulus  -> !^"%"
-  | _ -> failwith "FIXME"
 
 and multiplicative_expression = function
-  | Expression_binary_op (op, lhs, rhs) ->
+  | Expression_binary_op ({t = #multiplicative_op as op; _}, lhs, rhs) ->
     multiplicative_expression lhs.t
-    ^/^ multiplicative_operator op.t
+    ^/^ multiplicative_operator op
     ^/^ cast_expression rhs.t
   | e -> cast_expression e
 
-and additive_operator = function
+and additive_operator : additive_op -> document = function
   | `B_add      -> !^"+"
   | `B_subtract -> !^"-"
-  | _ -> failwith "FIXME"
 
 and additive_expression = function
-  | Expression_binary_op (op, lhs, rhs) ->
+  | Expression_binary_op ({t = #additive_op as op; _}, lhs, rhs) ->
     additive_expression lhs.t
-    ^/^ additive_operator op.t
+    ^/^ additive_operator op
     ^/^ multiplicative_expression rhs.t
   | e -> multiplicative_expression e
 
-and shift_operator = function
+and shift_operator : shift_op -> document = function
   | `B_shift_left  -> !^"<<"
   | `B_shift_right -> !^">>"
-  | _ -> failwith "FIXME"
 
 and shift_expression = function
-  | Expression_binary_op (op, lhs, rhs) ->
+  | Expression_binary_op ({t = #shift_op as op; _}, lhs, rhs) ->
     shift_expression lhs.t
-    ^/^ shift_operator op.t
+    ^/^ shift_operator op
     ^/^ additive_expression rhs.t
   | e -> additive_expression e
 
-and relational_operator = function
+and relational_operator : order_op -> document = function
   | `R_less             -> !^"<"
   | `R_greater          -> !^">"
   | `R_less_or_equal    -> !^"<="
   | `R_greater_or_equal -> !^">="
-  | _ -> failwith "FIXME"
 
 and relational_expression = function
-  | Expression_relation_op (op, lhs, rhs) ->
+  | Expression_relation_op ({t = #order_op as op; _}, lhs, rhs) ->
     relational_expression lhs.t
-    ^/^ relational_operator op.t
+    ^/^ relational_operator op
     ^/^ shift_expression rhs.t
   | e -> shift_expression e
 
 and equality_operator = function
   | `R_equal     -> !^"=="
   | `R_not_equal -> !^"!="
-  | _ -> failwith "FIXME"
 
 and equality_expression = function
-  | Expression_relation_op (op, lhs, rhs) ->
+  | Expression_relation_op ({t = #equality_op as op; _}, lhs, rhs) ->
     equality_expression lhs.t
-    ^/^ equality_operator op.t
+    ^/^ equality_operator op
     ^/^ relational_expression rhs.t
   | e -> relational_expression e
 
