@@ -140,7 +140,7 @@ and array_declarator = function
   | Array_static_expr (_, tqs, e) ->
     !^"static"
     ^?^ spaced_list (node type_qualifier) tqs
-    ^/^ assignment_expression e.t
+    ^?^ assignment_expression e.t
   | Array_star (tqs, _) ->
     spaced_list (node type_qualifier) tqs ^^ !^"*"
 
@@ -535,7 +535,7 @@ let function_definition (Function_definition (spec, decl, decls, stmt)) =
   declaration_specifiers spec
   ^/^ declarator decl
   ^?^ spaced_list (node declaration) decls
-  ^/^
+  ^?^
   let stmts = match stmt.t with
     | Statement_compound stmts -> stmts
     | _ -> [stmt]
