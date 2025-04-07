@@ -13,6 +13,9 @@ let (^?^) lhs rhs =
   | _, true -> lhs
   | false, false -> lhs ^/^ rhs
 
+let (^!^) lhs rhs =
+  lhs ^^ hardline ^^ rhs
+
 let grouped f x = group (f x)
 let spaced_list f = separate_map (break 1) (grouped f)
 let comma_list f = separate_map (comma ^^ break 1) (grouped f)
@@ -40,6 +43,9 @@ let string_literal (Str_literal s) =
   string s
 
 let string_literals = spaced_list (node string_literal)
+
+let brace_block doc =
+  braces (nest 2 (hardline ^^ doc) ^^ hardline)
 
 let type_qualifier = function
   | `const    -> !^"const"
@@ -462,13 +468,13 @@ let rec statement ~followed_by_else = function
   (* labeled_statement *)
   | Statement_label {name; body} ->
     general_identifier name.t ^^ !^":"
-    ^/^ statement ~followed_by_else body.t
+    ^!^ statement ~followed_by_else body.t
   | Statement_case {case; body} ->
     !^"case" ^/^ constant_expression case.t ^^ !^":"
-    ^/^ statement ~followed_by_else body.t
+    ^!^ statement ~followed_by_else body.t
   | Statement_default {default=_; body} ->
     !^"default" ^^ !^":"
-    ^/^ statement ~followed_by_else body.t
+    ^!^ statement ~followed_by_else body.t
   (* expression_statement *)
   | Statement_skip -> !^";"
   | Statement_expression e ->
@@ -504,26 +510,26 @@ let rec statement ~followed_by_else = function
     ) ^/^ statement ~followed_by_else body.t
   (* selection_statement *)
   | Statement_if {cond; then_; else_ = Some else_} ->
-    !^"if" ^/^ parens (expression cond.t)
-    ^/^ statement ~followed_by_else:true then_.t
-    ^/^ !^"else" ^/^ statement ~followed_by_else else_.t
+    group (!^"if" ^/^ parens (expression cond.t))
+    ^!^ statement ~followed_by_else:true then_.t
+    ^!^ !^"else" ^/^ statement ~followed_by_else else_.t
   | Statement_if {cond; then_; else_ = None } ->
     let doc =
-      !^"if" ^/^ parens (expression cond.t)
-      ^/^ statement ~followed_by_else:false then_.t
+      group (!^"if" ^/^ parens (expression cond.t))
+      ^!^ statement ~followed_by_else:false then_.t
     in
     if followed_by_else
     then braces doc
     else doc
   | Statement_switch {scrutinee; body} ->
-    !^"switch" ^/^ parens (expression scrutinee.t)
-    ^/^ statement ~followed_by_else body.t
+    group (!^"switch" ^/^ parens (expression scrutinee.t))
+    ^!^ statement ~followed_by_else body.t
   (* compound_statement *)
   | Statement_compound bis -> compound_statement bis
   | Statement_declaration _ -> invalid_arg "declaration allowed only in compound statement"
 
 and compound_statement bis =
-  braces (spaced_list (node block_item) bis)
+  brace_block (spaced_list (node block_item) bis)
 
 and block_item = function
   | Statement_declaration d -> declaration d.t
