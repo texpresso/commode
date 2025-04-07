@@ -142,7 +142,7 @@ and array_declarator = function
     spaced_list (node type_qualifier) tqs
   | Array_expr (tqs, e) ->
     spaced_list (node type_qualifier) tqs
-    ^/^ assignment_expression e.t
+    ^?^ assignment_expression e.t
   | Array_static_expr (_, tqs, e) ->
     !^"static"
     ^?^ spaced_list (node type_qualifier) tqs
@@ -159,7 +159,7 @@ and struct_declarator = function
 
 and struct_declaration = function
   | Struct_declaration (a, b, c) ->
-    specifier_qualifier_list a b ^/^ comma_list struct_declarator c ^^ !^";"
+    (specifier_qualifier_list a b ^?^ comma_list struct_declarator c) ^^ !^";"
   | Struct_assert e ->
     static_assert_declaration e
 
@@ -425,7 +425,7 @@ and expression = function
 and constant_expression e = conditional_expression e
 
 and initializer_ {init_designator; init_expr} =
-  designation init_designator ^/^ c_initializer init_expr.t
+  designation init_designator ^?^ c_initializer init_expr.t
 
 and designation = function
   | [] -> empty
@@ -443,12 +443,12 @@ and designator = function
 
 let rec declaration = function
   | Declaration_var (specs, init) ->
-    declaration_specifiers specs
-    ^/^ init_declarator_list init
+    (declaration_specifiers specs
+    ^?^ init_declarator_list init)
     ^^ !^";"
   | Declaration_typedef (specs, init) ->
-    !^"typedef" ^/^ declaration_specifiers specs
-    ^/^ init_declarator_list init
+    (!^"typedef" ^/^ declaration_specifiers specs
+    ^?^ init_declarator_list init)
     ^^ !^";"
   | Declaration_static_assert sad ->
     static_assert_declaration sad
