@@ -165,7 +165,7 @@
   $ parser -std c11 -atomic-permissive-syntax < designator.c
   int X[] = {[5] = 7};
   struct foo {int arr[10];};
-  struct foo Y[10] = {[4] .arr [2] = 4};
+  struct foo Y[10] = {[4].arr[2] = 4};
   $ parser -std c11 -atomic-permissive-syntax < expressions.c
   void test1()
   {

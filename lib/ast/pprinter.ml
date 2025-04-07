@@ -429,7 +429,7 @@ and initializer_ {init_designator; init_expr} =
 
 and designation = function
   | [] -> empty
-  | xs -> spaced_list (node designator) xs ^/^ !^"="
+  | xs -> concat_map (node designator) xs ^/^ !^"="
 
 and c_initializer = function
   | Init_expr e -> assignment_expression e.t
