@@ -58,6 +58,7 @@ type token = Parser.token =
   | HAT
   | GT
   | GOTO
+  | GNU_ATTRIBUTE
   | GEQ
   | GENERIC
   | FOR

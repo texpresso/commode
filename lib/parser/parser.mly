@@ -137,6 +137,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 %token COMMA ","
 %token DOT "."
 
+%token GNU_ATTRIBUTE "__attribute__"
 %token<string> COMMENT_SINGLE
 %token<string> COMMENT_MULTI
 %token<Ast.Defs.line_directive> LINE_DIRECTIVE
@@ -489,6 +490,7 @@ declaration_specifier:
 | type_qualifier
 | function_specifier
 | alignment_specifier
+| attribute_specifier
     { ($1 :> declaration_specifier) }
 
 (* [declaration_specifiers] requires that at least one type specifier be
@@ -606,7 +608,9 @@ specifier_qualifier_list:
     { (Ts_nonunique (fst $1), snd $1) }
 
 specifier_qualifier_list_flag:
-| type_qualifier | alignment_specifier
+| type_qualifier
+| alignment_specifier
+| attribute_specifier
     { ($1 :> specifier_qualifier) }
 
 struct_declarator:
@@ -649,6 +653,22 @@ alignment_specifier_:
     { `Align_as_type $3 }
 | "_Alignas" "(" constant_expression ")"
     { `Align_as_expr $3 }
+
+attribute_specifier: inode(attribute_specifier_) { $1 }
+attribute_specifier_:
+| "__attribute__" "(" "(" comma_list(attribute) ")" ")"
+  { `Gnu_Attribute $4 }
+
+attribute_identifier:
+| node(keyword) | general_identifier { $1 }
+
+attribute:
+| node( /*empty*/ {""})
+    { ($1, None) }
+| attribute_identifier
+    { ($1, None) }
+| attribute_identifier "(" opt_comma_list(assignment_expression) ")"
+    { ($1, Some $3) }
 
 declarator:
 | direct_declarator
@@ -830,3 +850,50 @@ function_definition:
     { let (ctx, spec, (_, declarator)) = $1 in
       restore_context ctx;
       Function_definition (spec, declarator, $2, $3) }
+
+keyword:
+| "_Alignas"         { "_Alignas"       }
+| "_Alignof"         { "_Alignof"       }
+| "_Atomic"          { "_Atomic"        }
+| "auto"             { "auto"           }
+| "_Bool"            { "_Bool"          }
+| "break"            { "break"          }
+| "case"             { "case"           }
+| "char"             { "char"           }
+| "_Complex"         { "_Complex"       }
+| "const"            { "const"          }
+| "continue"         { "continue"       }
+| "default"          { "default"        }
+| "do"               { "do"             }
+| "double"           { "double"         }
+| "else"             { "else"           }
+| "enum"             { "enum"           }
+| "extern"           { "extern"         }
+| "float"            { "float"          }
+| "for"              { "for"            }
+| "_Generic"         { "_Generic"       }
+| "goto"             { "goto"           }
+| "if"               { "if"             }
+| "_Imaginary"       { "_Imaginary"     }
+| "inline"           { "inline"         }
+| "int"              { "int"            }
+| "long"             { "long"           }
+| "_Noreturn"        { "_Noreturn"      }
+| "register"         { "register"       }
+| "restrict"         { "restrict"       }
+| "return"           { "return"         }
+| "short"            { "short"          }
+| "signed"           { "signed"         }
+| "sizeof"           { "sizeof"         }
+| "static"           { "static"         }
+| "_Static_assert"   { "_Static_assert" }
+| "struct"           { "struct"         }
+| "switch"           { "switch"         }
+| "_Thread_local"    { "_Thread_local"  }
+| "typedef"          { "typedef"        }
+| "union"            { "union"          }
+| "unsigned"         { "unsigned"       }
+| "void"             { "void"           }
+| "volatile"         { "volatile"       }
+| "while"            { "while"          }
+| "__attribute__"    { "__attribute__"  }

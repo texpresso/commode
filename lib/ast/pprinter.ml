@@ -89,9 +89,19 @@ and alignment_specifier = function
   | `Align_as_type t -> !^"_Alignas" ^^ parens (type_name t.t)
   | `Align_as_expr e -> !^"_Alignas" ^^ parens (constant_expression e.t)
 
+and attribute_specifier = function
+  | `Gnu_Attribute ls ->
+    !^"__attribute__" ^^ parens (parens (comma_list attribute ls))
+
+and attribute = function
+  | (id, None) -> name id.t
+  | (id, Some es) ->
+    name id.t ^^ parens (comma_list (node assignment_expression) es)
+
 and specifier_qualifier = function
   | #type_qualifier as tq -> type_qualifier tq
   | #alignment_specifier as as_ -> alignment_specifier as_
+  | #attribute_specifier as as_ -> attribute_specifier as_
 
 and type_specifier_unique = function
   | Tsu_void    -> !^"void"
@@ -110,6 +120,7 @@ and declaration_specifier = function
   | #type_qualifier as tq -> type_qualifier tq
   | #function_specifier as fs -> function_specifier fs
   | #alignment_specifier as as_ -> alignment_specifier as_
+  | #attribute_specifier as as_ -> attribute_specifier as_
 
 and declaration_specifiers (ts, ds) =
   type_specifier ts ^?^ spaced_list (node declaration_specifier) ds

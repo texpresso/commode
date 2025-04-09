@@ -46,11 +46,16 @@ contains invalid syntax.\n\
 Options available:"
 
 let opts = [
-    "-std",                      Arg.Symbol (["c89"; "c90"; "c99"; "c11"; "c18"], set_std),
+    "-std",
+    Arg.Symbol (["c89"; "c90"; "c99"; "c11"; "c18"], set_std),
     " Sets which grammar to use.";
-    "-c99-scoping",              Arg.Set Options.c99_scoping,
+
+    "-c99-scoping",
+    Arg.Set Options.c99_scoping,
     " When using the c89/c90 grammar, uses C99 scoping rules instead of the C89 ones. ";
-    "-atomic-permissive-syntax", Arg.Clear Options.atomic_strict_syntax,
+
+    "-atomic-permissive-syntax",
+    Arg.Clear Options.atomic_strict_syntax,
     " An opening parenthesis after an _Atomic type qualifier is not a syntax error.";
   ]
 let opts = Arg.align ?limit:(Some 1000) opts

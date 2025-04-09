@@ -183,6 +183,7 @@ rule initial = parse
   | ";"                           { SEMICOLON }
   | ","                           { COMMA }
   | "."                           { DOT }
+  | "__attribute__"               { GNU_ATTRIBUTE }
   | "_Alignas"                    { ALIGNAS }
   | "_Alignof"                    { ALIGNOF }
   | "_Atomic"                     { ATOMIC }

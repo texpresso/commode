@@ -116,14 +116,18 @@ and struct_or_union = [ `Struct | `Union ] node
 
 and struct_declaration =
   | Struct_assert of static_assert
-  | Struct_declaration of type_specifier * specifier_qualifier list * struct_declarator list
+  | Struct_declaration of type_specifier *
+                          specifier_qualifier list *
+                          struct_declarator list
 
 and struct_declarator =
   | Field_declarator of declarator
   | Field_width of declarator option * expression
 
 and specifier_qualifier =
-  [ type_qualifier | (expression, type_name) alignment_specifier ] node
+  [ type_qualifier
+  | (expression, type_name) alignment_specifier
+  | expression attribute_specifier ] node
 
 and parameter_type_list =
   | Parameters_fixed of parameter_declaration list
@@ -170,6 +174,7 @@ and declaration_specifier = [
   | type_qualifier
   | function_specifier
   | (expression, type_name) alignment_specifier
+  | expression attribute_specifier
 ] node
 
 and type_specifier =
