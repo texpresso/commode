@@ -215,6 +215,7 @@ rule initial = parse
   | "long"                        { LONG }
   | "register"                    { REGISTER }
   | "restrict"                    { RESTRICT }
+  | "__restrict"                  { RESTRICT }
   | "return"                      { RETURN }
   | "short"                       { SHORT }
   | "signed"                      { SIGNED }
