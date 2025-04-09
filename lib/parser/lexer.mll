@@ -257,8 +257,18 @@ and string_literal b = parse
 
 (* We assume gcc -E syntax but try to tolerate variations. *)
 and hash = parse
-  | whitespace_char_no_newline+ decimal_constant whitespace_char_no_newline*
-    "\"" [^ '\n' '\"']* "\"" [^ '\n']* '\n'
+  | whitespace_char_no_newline+
+    (digit+ as ld_linenum) whitespace_char_no_newline*
+    "\"" (("\\\"" | [^ '\n' '\"'])* as ld_filename) "\""
+    ([^ '\n']* as rest) '\n'
+    {
+      Lexing.new_line lexbuf;
+      LINE_DIRECTIVE {
+        ld_linenum = int_of_string ld_linenum;
+        ld_filename = Utils.unescape_string ld_filename;
+        ld_flags = String.split_on_char ' ' (String.trim rest);
+      }
+    }
   | whitespace_char_no_newline* "pragma"
     whitespace_char_no_newline+ [^ '\n']* '\n'
       { warning lexbuf "#pragma ignored";

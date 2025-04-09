@@ -17,6 +17,31 @@ let range_of_lexbuf lexbuf = {
   endp = lexbuf.Lexing.lex_curr_p;
 }
 
+let unescape_string text =
+  match String.index_opt text '\\' with
+  | None -> text
+  | Some i ->
+    let l = String.length text in
+    let b = Buffer.create l in
+    Buffer.add_substring b text 0 i;
+    let i = ref i in
+    while !i < l do
+      begin match text.[!i] with
+      | '\\' ->
+        incr i;
+        if !i = l then invalid_arg "unescape_string: unterminated string";
+        begin match text.[!i] with
+          | 'n' -> Buffer.add_char b '\n'
+          | 'r' -> Buffer.add_char b '\r'
+          | 't' -> Buffer.add_char b '\t'
+          | c -> Buffer.add_char b c
+        end
+      | c -> Buffer.add_char b c
+      end;
+      incr i
+    done;
+    Buffer.contents b
+
 (** Print position for error or warning messages *)
 let gnu_position (pos : Lexing.position) =
   if pos = Lexing.dummy_pos then

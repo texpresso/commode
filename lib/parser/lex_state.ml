@@ -37,6 +37,14 @@ let lexer () =
     | _, (COMMENT_MULTI _ | COMMENT_SINGLE _) ->
       step get lexbuf
 
+    | _, LINE_DIRECTIVE ld ->
+      lexbuf.Lexing.lex_curr_p <- {
+        lexbuf.Lexing.lex_curr_p with
+        pos_fname = ld.ld_filename;
+        pos_lnum = ld.ld_linenum;
+      };
+      step get lexbuf
+
     | _, NAME id ->
       st := SIdent id;
       token

@@ -124,3 +124,8 @@ type float_size = [`single | `double | `long_double]
 type signedness = [`signed | `unsigned]
 [@@deriving show { with_path = false }]
 
+type line_directive = {
+  ld_linenum: int;
+  ld_filename: string;
+  ld_flags: string list;
+}

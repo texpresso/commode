@@ -139,6 +139,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 %token<string> COMMENT_SINGLE
 %token<string> COMMENT_MULTI
+%token<Ast.Defs.line_directive> LINE_DIRECTIVE
 
 (* ATOMIC_LPAREN is "special"; it's used for left parentheses that
    follow the ["_Atomic"] keyword. It isn't given a token alias *)
@@ -812,7 +813,7 @@ translation_unit_file:
   inode(external_declaration)* EOF { $1 }
 
 (* Silence warning *)
-dummy: IMAGINARY { () }
+dummy: IMAGINARY | COMMENT_SINGLE | COMMENT_MULTI | LINE_DIRECTIVE { () }
 
 external_declaration:
 | function_definition { Top_function_definition $1 }

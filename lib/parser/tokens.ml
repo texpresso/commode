@@ -44,6 +44,7 @@ type token = Parser.token =
   | LT
   | LPAREN
   | LONG
+  | LINE_DIRECTIVE of (Ast.Defs.line_directive)
   | LEQ
   | LEFT_ASSIGN
   | LEFT
@@ -78,8 +79,8 @@ type token = Parser.token =
   | CONSTANT of (Ast.Defs.constant)
   | CONST
   | COMPLEX
-  | COMMENT_SINGLE of string
-  | COMMENT_MULTI of string
+  | COMMENT_SINGLE of (string)
+  | COMMENT_MULTI of (string)
   | COMMA
   | COLON
   | CHAR
