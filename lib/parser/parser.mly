@@ -830,10 +830,18 @@ jump_statement:
     { Statement_return $2 }
 
 translation_unit_file:
-  inode(external_declaration)* EOF { $1 }
+  external_declarations EOF { $1 }
 
 (* Silence warning *)
 dummy: IMAGINARY | COMMENT_SINGLE | COMMENT_MULTI | LINE_DIRECTIVE { () }
+
+external_declarations:
+| /*empty*/
+    { [] }
+| inode(external_declaration) external_declarations
+    { $1 :: $2 }
+| ";" external_declarations
+    { $2 }
 
 external_declaration:
 | function_definition { Top_function_definition $1 }
