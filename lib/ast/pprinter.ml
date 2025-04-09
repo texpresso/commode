@@ -356,7 +356,7 @@ and relational_operator : order_op -> document = function
   | `R_greater_or_equal -> !^">="
 
 and relational_expression = function
-  | Expression_relation_op ({t = #order_op as op; _}, lhs, rhs) ->
+  | Expression_binary_op ({t = #order_op as op; _}, lhs, rhs) ->
     relational_expression lhs.t
     ^/^ relational_operator op
     ^/^ shift_expression rhs.t
@@ -367,7 +367,7 @@ and equality_operator = function
   | `R_not_equal -> !^"!="
 
 and equality_expression = function
-  | Expression_relation_op ({t = #equality_op as op; _}, lhs, rhs) ->
+  | Expression_binary_op ({t = #equality_op as op; _}, lhs, rhs) ->
     equality_expression lhs.t
     ^/^ equality_operator op
     ^/^ relational_expression rhs.t
@@ -395,14 +395,14 @@ and inclusive_or_expression = function
   | e -> exclusive_or_expression e
 
 and logical_and_expression = function
-  | Expression_relation_op ({t = `R_logical_and; _}, lhs, rhs) ->
+  | Expression_binary_op ({t = `R_logical_and; _}, lhs, rhs) ->
     logical_and_expression lhs.t
     ^/^ !^"&&"
     ^/^ inclusive_or_expression rhs.t
   | e -> inclusive_or_expression e
 
 and logical_or_expression = function
-  | Expression_relation_op ({t = `R_logical_or; _}, lhs, rhs)  ->
+  | Expression_binary_op ({t = `R_logical_or; _}, lhs, rhs)  ->
     logical_or_expression lhs.t
     ^/^ !^"||"
     ^/^ logical_and_expression rhs.t

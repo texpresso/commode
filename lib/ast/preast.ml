@@ -42,8 +42,7 @@ and expression_ =
   | Expression_dot of expression * identifier
   | Expression_arrow of expression * identifier
   | Expression_unary_op of unary_op node * expression
-  | Expression_binary_op of binary_op node * expression * expression
-  | Expression_relation_op of relation_op node * expression * expression
+  | Expression_binary_op of [binary_op | relation_op] node * expression * expression
   | Expression_conditional of { cond: expression; then_: expression; else_: expression}
   | Expression_cast of type_name * expression
   | Expression_initializer of type_name * initializer_ list

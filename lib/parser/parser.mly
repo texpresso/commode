@@ -404,7 +404,7 @@ relational_operator:
 relational_expression: shift_expression | inode(relational_expression_) { $1 }
 %inline relational_expression_:
 | relational_expression inode(relational_operator) shift_expression
-    { Expression_relation_op ($2, $1, $3) }
+    { Expression_binary_op ($2, $1, $3) }
 
 equality_operator:
 | "==" { `R_equal }
@@ -413,7 +413,7 @@ equality_operator:
 equality_expression: relational_expression | inode(equality_expression_) { $1 }
 %inline equality_expression_:
 | equality_expression inode(equality_operator) relational_expression
-    { Expression_relation_op ($2, $1, $3) }
+    { Expression_binary_op ($2, $1, $3) }
 
 and_expression: equality_expression | inode(and_expression_) { $1 }
 %inline and_expression_:
@@ -435,13 +435,13 @@ logical_and_expression:
   inclusive_or_expression | inode(logical_and_expression_) { $1 }
 %inline logical_and_expression_:
 | logical_and_expression inode("&&" {`R_logical_and}) inclusive_or_expression
-    { Expression_relation_op ($2, $1, $3) }
+    { Expression_binary_op ($2, $1, $3) }
 
 logical_or_expression:
   logical_and_expression | inode(logical_or_expression_) { $1 }
 %inline logical_or_expression_:
 | logical_or_expression inode("||" {`R_logical_or}) logical_and_expression
-    { Expression_relation_op ($2, $1, $3) }
+    { Expression_binary_op ($2, $1, $3) }
 
 conditional_expression:
   logical_or_expression | inode(conditional_expression_) { $1 }
