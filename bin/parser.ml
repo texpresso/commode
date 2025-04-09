@@ -66,6 +66,10 @@ let _ =
             usage_msg;
   let lexbuf = Lexing.from_channel stdin in
   Context.with_context @@ fun () ->
-  let ast = !parser (Lex_state.lexer () Lexer.lexer) lexbuf in
+  let ast =
+    try !parser (Lex_state.lexer () Lexer.lexer) lexbuf
+    with C11parser.Parser.Error ->
+      Utils.fatal_error (Utils.range_of_lexbuf lexbuf) "parse error"
+  in
   let doc = Ast.Pprinter.translation_unit_file ast in
   PPrint.ToChannel.pretty 0.9 80 stdout doc

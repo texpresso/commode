@@ -455,8 +455,8 @@
   }
 SHOULD FAIL:
   $ parser -std c11 -atomic-permissive-syntax < dangling_else_misleading.fail.c
-  Fatal error: exception C11parser.Parser.MenhirBasics.Error
-  [2]
+  :8.10-11: (offset 129) error: parse error
+  [1]
   $ parser -std c11 -atomic-permissive-syntax < dangling_else_lookahead.c
   typedef int T;
   void f(void)

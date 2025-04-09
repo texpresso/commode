@@ -31,6 +31,9 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 {
 open Parser
 open Ast.Defs
+
+let warning lexbuf fmt = Utils.warning (Utils.range_of_lexbuf lexbuf) fmt
+let error lexbuf fmt = Utils.fatal_error (Utils.range_of_lexbuf lexbuf) fmt
 }
 
 (* Identifiers *)
@@ -131,7 +134,7 @@ rule initial = parse
   | integer_constant              { CONSTANT (Cst_integer (Lexing.lexeme lexbuf)) }
   | decimal_floating_constant     { CONSTANT (Cst_decimal_float (Lexing.lexeme lexbuf)) }
   | hexadecimal_floating_constant { CONSTANT (Cst_hexadecimal_float (Lexing.lexeme lexbuf)) }
-  | preprocessing_number          { failwith "These characters form a preprocessor number, but not a constant" }
+  | preprocessing_number          { error lexbuf "these characters form a preprocessor number, but not a constant" }
   | (['L' 'u' 'U']|"") "'"        { let b = Buffer.create 7 in Buffer.add_string b (Lexing.lexeme lexbuf); char_literal b lexbuf; CONSTANT (Cst_char (Buffer.contents b)) }
   | (['L' 'u' 'U']|""|"u8") "\""  { let b = Buffer.create 7 in Buffer.add_string b (Lexing.lexeme lexbuf); string_literal b lexbuf; STRING_LITERAL (Str_literal (Buffer.contents b)) }
   | "..."                         { ELLIPSIS }
@@ -226,7 +229,7 @@ rule initial = parse
   | "while"                       { WHILE }
   | identifier as id              { NAME id }
   | eof                           { EOF }
-  | _                             { failwith "Lexer error" }
+  | _                             { error lexbuf "lexer error" }
 
 and initial_linebegin = parse
   | '\n'                          { Lexing.new_line lexbuf; initial_linebegin lexbuf }
@@ -239,17 +242,17 @@ and char b = parse
   | octal_escape_sequence         { Buffer.add_string b (Lexing.lexeme lexbuf) }
   | hexadecimal_escape_sequence   { Buffer.add_string b (Lexing.lexeme lexbuf) }
   | universal_character_name      { Buffer.add_string b (Lexing.lexeme lexbuf) }
-  | '\\' _                        { failwith "incorrect escape sequence" }
+  | '\\' _                        { error lexbuf "incorrect escape sequence" }
   | _ as c                        { Buffer.add_char b c }
 
 and char_literal b = parse
   | '\''       { Buffer.add_char b '\'' }
-  | '\n' | eof { failwith "missing terminating \"'\" character" }
+  | '\n' | eof { error lexbuf "missing terminating \"'\" character" }
   | ""         { char b lexbuf; char_literal b lexbuf }
 
 and string_literal b = parse
   | '\"'       { Buffer.add_char b '\'' }
-  | '\n' | eof { failwith "missing terminating '\"' character" }
+  | '\n' | eof { error lexbuf "missing terminating '\"' character" }
   | ""         { char b lexbuf; string_literal b lexbuf }
 
 (* We assume gcc -E syntax but try to tolerate variations. *)
@@ -258,16 +261,17 @@ and hash = parse
     "\"" [^ '\n' '\"']* "\"" [^ '\n']* '\n'
   | whitespace_char_no_newline* "pragma"
     whitespace_char_no_newline+ [^ '\n']* '\n'
-      { Lexing.new_line lexbuf; initial_linebegin lexbuf }
+      { warning lexbuf "#pragma ignored";
+        Lexing.new_line lexbuf; initial_linebegin lexbuf }
   | [^ '\n']* eof
-      { failwith "unexpected end of file" }
+      { error lexbuf "unexpected end of file" }
   | _
-      { failwith "Lexer error" }
+      { error lexbuf "lexer error after '#'" }
 
 (* Multi-line comment terminated by "*/" *)
 and multiline_comment b = parse
   | "*/"   { () }
-  | eof    { failwith "unterminated comment" }
+  | eof    { error lexbuf "unterminated comment" }
   | '\n'   { Buffer.add_char b '\n'; Lexing.new_line lexbuf; multiline_comment b lexbuf }
   | _ as c { Buffer.add_char b c; multiline_comment b lexbuf }
 

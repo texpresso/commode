@@ -12,6 +12,11 @@ type range = {
 }
 [@@deriving show { with_path = false }]
 
+let range_of_lexbuf lexbuf = {
+  startp = lexbuf.Lexing.lex_start_p;
+  endp = lexbuf.Lexing.lex_curr_p;
+}
+
 (** Print position for error or warning messages *)
 let gnu_position (pos : Lexing.position) =
   if pos = Lexing.dummy_pos then
@@ -26,7 +31,7 @@ let gnu_position (pos : Lexing.position) =
 let gnu_range {startp; endp} =
   let start = gnu_position startp in
   let ecol = endp.pos_cnum - endp.pos_bol in
-  if endp = Lexing.dummy_pos then
+  if endp = Lexing.dummy_pos || endp = startp then
     start
   else if endp.pos_fname <> startp.pos_fname then
     start ^ "-" ^ gnu_position endp
@@ -38,13 +43,19 @@ let gnu_range {startp; endp} =
     start
 
 let warning range fmt =
-  Format.eprintf "%s: warning: " (gnu_range range);
+  Format.eprintf "%s: (offset %d) warning: " (gnu_range range) range.startp.pos_cnum;
   Format.kfprintf (fun ppf -> Format.pp_print_string ppf "\n")
     Format.err_formatter
     fmt
 
 let error range fmt =
-  Format.eprintf "%s: error: " (gnu_range range);
+  Format.eprintf "%s: (offset %d) error: " (gnu_range range) range.startp.pos_cnum;
   Format.kfprintf (fun ppf -> Format.pp_print_string ppf "\n")
+    Format.err_formatter
+    fmt
+
+let fatal_error range fmt =
+  Format.eprintf "%s: (offset %d) error: " (gnu_range range) range.startp.pos_cnum;
+  Format.kfprintf (fun ppf -> Format.pp_print_string ppf "\n"; exit 1)
     Format.err_formatter
     fmt
