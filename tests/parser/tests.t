@@ -133,12 +133,7 @@
   $ parser -std c11 -atomic-permissive-syntax < control-scope.c
   int f(int z)
   {
-    if (z + sizeof(enum {a}))
-    return
-    1
-    +
-    sizeof(enum
-    {a});
+    if (z + sizeof(enum {a})) return 1 + sizeof(enum {a});
     return 0;
   }
   $ parser -std c11 -atomic-permissive-syntax < declarators.c
@@ -242,23 +237,19 @@
     {
   
     }
-    while
-    (0)
-    ;
-    while (0) while (0) do ; while (0) ;
-    for ((void)0; 0; (void)0) for (; ;) for ((void)9; 0; (void)2) ;
-    for (int X = 0; 0; (void)0) ;
+    while (0);
+    while (0) while (0) do; while (0);
+    for ((void)0; 0; (void)0) for (;;) for ((void)9; 0; (void)2);
+    for (int X = 0; 0; (void)0);
   }
   void test3()
   {
     switch (0)
     {
-      case
-      4:
+      case 4:
       if (0)
       {
-        case
-        6:
+        case 6:
         ;
       }
       default:
@@ -267,21 +258,17 @@
   }
   void test4()
   {
-    if (0)
-    ;
+    if (0);
     int X;
     foo:
-    if (0)
-    ;
+    if (0);
   }
   typedef int t;
   void test5()
   {
-    if (0)
-    ;
+    if (0);
     t x = 0;
-    if (0)
-    ;
+    if (0);
   }
   $ parser -std c11 -atomic-permissive-syntax < struct-recursion.c
   struct s1 {struct s2 * A;};
@@ -347,9 +334,7 @@
   {
     struct S s = {.T = 1};
     T:
-    s.T
-    =
-    2;
+    s.T = 2;
     union U u = {1};
     goto T;
     S ss = 1;
@@ -387,20 +372,12 @@
   void f(void)
   {
     if (sizeof(enum {T}))
-    x
-    =
-    sizeof(enum
-    {U})
-    +
-    T;
+      x = sizeof(enum {U}) + T;
     else
     {
       U u = (int)T;
     }
-    switch (sizeof(enum {U}))
-    x
-    =
-    U;
+    switch (sizeof(enum {U})) x = U;
     T t;
     U u;
   }
@@ -410,9 +387,9 @@
   void f(void)
   {
     for (int T = 0; sizeof(enum {U});) x = U + T;
-    for (sizeof(enum {U}); ;) x = U + sizeof(enum {T});
+    for (sizeof(enum {U});;) x = U + sizeof(enum {T});
     while (sizeof(enum {U})) x = U;
-    do x = sizeof(enum {U}) + U; while ((U)1 + sizeof(enum {U})) ;
+    do x = sizeof(enum {U}) + U; while ((U)1 + sizeof(enum {U}));
     T u3;
     U u4;
   }
@@ -423,10 +400,7 @@
   {
     x = sizeof(enum {T});
     label:
-    x
-    =
-    sizeof(enum
-    {U});
+    x = sizeof(enum {U});
     return sizeof(enum {V});
     x = T + U + V;
   }
@@ -444,13 +418,7 @@
   $ parser -std c11 -atomic-permissive-syntax < dangling_else.c
   int f(void)
   {
-    if (0)
-    if (1)
-    return
-    1;
-    else
-    return
-    0;
+    if (0) if (1) return 1; else return 0;
     return 1;
   }
 SHOULD FAIL:
@@ -461,12 +429,7 @@ SHOULD FAIL:
   typedef int T;
   void f(void)
   {
-    for
-    (int
-    T;
-    ;)
-    if (1)
-    ;
+    for (int T; ;) if (1);
     T x;
     x = 0;
   }
@@ -474,8 +437,7 @@ SHOULD FAIL:
   typedef int T;
   void f(void)
   {
-    if (sizeof(enum {T}) == 0)
-    ;
+    if (sizeof(enum {T}) == 0);
     T x;
     x = 0;
   }

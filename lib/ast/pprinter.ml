@@ -484,7 +484,16 @@ and init_declarator (d, i) =
 
 (* Statements *)
 
-and statement ~followed_by_else = function
+and nest_statement ~followed_by_else = function
+  | Statement_skip as stmt ->
+    statement ~followed_by_else stmt
+  | Statement_compound _ as stmt ->
+    empty ^/^ statement ~followed_by_else stmt
+  | stmt -> nest 2 (empty ^/^ statement ~followed_by_else stmt)
+
+and statement ~followed_by_else stmt =
+  group @@
+  match stmt with
   (* labeled_statement *)
   | Statement_label {name; body} ->
     general_identifier name.t ^^ !^":"
@@ -512,38 +521,37 @@ and statement ~followed_by_else = function
     !^"return" ^/^ expression e.t ^^ !^";"
   (* iteration_statement *)
   | Statement_while {cond; body} ->
-    !^"while" ^/^ parens (expression cond.t) ^/^ statement ~followed_by_else body.t
+    group (!^"while" ^/^ parens (expression cond.t)) ^^ nest_statement ~followed_by_else body.t
   | Statement_do_while {body; cond} ->
-    !^"do" ^/^ statement ~followed_by_else:false body.t ^/^
-    !^"while" ^/^ parens (expression cond.t) ^/^ !^";"
+    !^"do" ^^ nest_statement ~followed_by_else:false body.t ^/^
+    group (!^"while" ^/^ parens (expression cond.t) ^^ !^";")
   | Statement_for {pre; cond; post; body} ->
     !^"for" ^/^ parens (
-      optional (node expression) pre ^^ !^";" ^?^
-      optional (node expression) cond ^^ !^";" ^?^
+      (optional (node expression) pre ^^ !^";" ^?^ optional (node expression) cond) ^^ !^";" ^?^
       optional (node expression) post
-    ) ^/^ statement ~followed_by_else body.t
+    ) ^^ nest_statement ~followed_by_else body.t
   | Statement_for_decl {decl; cond; post; body} ->
     !^"for" ^/^ parens (
       declaration decl.t ^?^
       optional (node expression) cond ^^ !^";" ^?^
       optional (node expression) post
-    ) ^/^ statement ~followed_by_else body.t
+    ) ^^ nest_statement ~followed_by_else body.t
   (* selection_statement *)
   | Statement_if {cond; then_; else_ = Some else_} ->
     (group (!^"if" ^/^ parens (expression cond.t))
-    ^!>>^ statement ~followed_by_else:true then_.t)
-    ^!^ !^"else" ^/^ nest 2 (statement ~followed_by_else else_.t)
+    ^^ nest_statement ~followed_by_else:true then_.t)
+    ^/^ group (!^"else" ^^ nest_statement ~followed_by_else else_.t)
   | Statement_if {cond; then_; else_ = None } ->
     let doc =
       group (!^"if" ^/^ parens (expression cond.t))
-      ^!>>^ group (statement ~followed_by_else:false then_.t)
+      ^^ group (nest_statement ~followed_by_else:false then_.t)
     in
     if followed_by_else
     then braces doc
     else doc
   | Statement_switch {scrutinee; body} ->
     group (!^"switch" ^/^ parens (expression scrutinee.t))
-    ^!^ statement ~followed_by_else body.t
+    ^^ nest_statement ~followed_by_else body.t
   (* compound_statement *)
   | Statement_compound bis -> compound_statement bis
   | Statement_declaration _ -> invalid_arg "declaration allowed only in compound statement"
