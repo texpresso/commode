@@ -71,8 +71,9 @@ let _ =
             usage_msg;
   let lexbuf = Lexing.from_channel stdin in
   Context.with_context ["_Float128"; "__builtin_va_list"] @@ fun () ->
+  let lex_state = Lex_state.make Lexer.lexer in
   let ast =
-    try !parser (Lex_state.lexer () Lexer.lexer) lexbuf
+    try !parser (Lex_state.lexer lex_state) lexbuf
     with C11parser.Parser.Error ->
       Utils.fatal_error (Utils.range_of_lexbuf lexbuf) "parse error"
   in

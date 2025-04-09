@@ -15,10 +15,9 @@
    states are as follows. *)
 
 open Tokens
-open Context
 open Options
 
-type lexer_state =
+type state =
   | SRegular          (* Nothing to recall from the previous tokens. *)
   | SAtomic           (* The previous token was [ATOMIC]. If an opening
                          parenthesis follows, then it needs special care. *)
@@ -26,48 +25,55 @@ type lexer_state =
                          emitted a [NAME] token. The next token will be
                          either [VARIABLE] or [TYPE], depending on
                          what kind of identifier this is. *)
+type t = {
+  lexer: Lexing.lexbuf -> token;
+  mutable state: state;
+  mutable last_id: string;
+  mutable comments : token list;
+}
 
-let last_id = ref ""
+let make lexer = { lexer; state = SRegular; last_id = ""; comments = [] }
 
-let lexer () =
-  let st = ref SRegular in
-  let rec step get lexbuf =
-    let token = get lexbuf in
-    match !st, token with
-    | _, (COMMENT_MULTI _ | COMMENT_SINGLE _) ->
-      step get lexbuf
+let rec get t lexbuf =
+  let token = t.lexer lexbuf in
+  match t.state, token with
+  | _, (COMMENT_MULTI _ | COMMENT_SINGLE _) ->
+    t.state <- SRegular;
+    t.comments <- token :: t.comments;
+    get t lexbuf
 
-    | _, LINE_DIRECTIVE ld ->
-      lexbuf.Lexing.lex_curr_p <- {
-        lexbuf.Lexing.lex_curr_p with
-        pos_fname = ld.ld_filename;
-        pos_lnum = ld.ld_linenum;
-      };
-      step get lexbuf
+  | _, LINE_DIRECTIVE ld ->
+    t.state <- SRegular;
+    lexbuf.Lexing.lex_curr_p <- {
+      lexbuf.Lexing.lex_curr_p with
+      pos_fname = ld.ld_filename;
+      pos_lnum = ld.ld_linenum;
+    };
+    get t lexbuf
 
-    | _, NAME id ->
-      st := SIdent id;
-      token
+  | _, NAME id ->
+    t.state <- SIdent id;
+    token
 
-    | SAtomic, LPAREN ->
-      st := SRegular;
-      ATOMIC_LPAREN
+  | SAtomic, LPAREN ->
+    t.state <- SRegular;
+    ATOMIC_LPAREN
 
-    | _, ATOMIC ->
-      st := (if !atomic_strict_syntax then SAtomic else SRegular);
-      token
+  | _, ATOMIC ->
+    t.state <- (if !atomic_strict_syntax then SAtomic else SRegular);
+    token
 
-    | _, _ ->
-      st := SRegular;
-      token
-  in
-  fun (get : Lexing.lexbuf -> token) (lexbuf : Lexing.lexbuf) : token ->
-    match !st with
-    | SIdent id ->
-      st := SRegular;
-      last_id := id;
-      if is_typedefname id then TYPE else VARIABLE
+  | _, _ ->
+    t.state <- SRegular;
+    token
 
-    | SAtomic
-    | SRegular ->
-      step get lexbuf
+let lexer t (lexbuf : Lexing.lexbuf) =
+  match t.state with
+  | SIdent id ->
+    t.state <- SRegular;
+    t.last_id <- id;
+    if Context.is_typedefname id
+    then TYPE
+    else VARIABLE
+  | SAtomic | SRegular ->
+    get t lexbuf
