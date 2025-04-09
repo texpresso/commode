@@ -29,8 +29,6 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 *)
 
 open C11parser
-open Lexer
-
 let parser = ref (fun _ _ -> assert false)
 
 let set_std = function
@@ -68,6 +66,6 @@ let _ =
             usage_msg;
   let lexbuf = Lexing.from_channel stdin in
   Context.with_context @@ fun () ->
-  let ast = !parser lexer lexbuf in
+  let ast = !parser (Lex_state.lexer () Lexer.lexer) lexbuf in
   let doc = Ast.Pprinter.translation_unit_file ast in
   PPrint.ToChannel.pretty 0.9 80 stdout doc

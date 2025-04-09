@@ -78,6 +78,8 @@ type token = Parser.token =
   | CONSTANT of (Ast.Defs.constant)
   | CONST
   | COMPLEX
+  | COMMENT_SINGLE of string
+  | COMMENT_MULTI of string
   | COMMA
   | COLON
   | CHAR

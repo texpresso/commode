@@ -137,6 +137,9 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 %token COMMA ","
 %token DOT "."
 
+%token<string> COMMENT_SINGLE
+%token<string> COMMENT_MULTI
+
 (* ATOMIC_LPAREN is "special"; it's used for left parentheses that
    follow the ["_Atomic"] keyword. It isn't given a token alias *)
 %token ATOMIC_LPAREN

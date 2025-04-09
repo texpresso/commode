@@ -20,7 +20,7 @@ let rec loop lexer lexbuf parser token =
        as set of predefined types. *)
     match token with
     | Tokens.VARIABLE ->
-      Format.eprintf "%S should be a type\n%!" !Lexer.last_id;
+      Format.eprintf "%S should be a type\n%!" !Lex_state.last_id;
       loop lexer lexbuf parser Tokens.TYPE
     | _ -> Error (token, parser, env)
 

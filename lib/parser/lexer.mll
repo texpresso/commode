@@ -29,14 +29,8 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 *)
 
 {
-open Context
 open Parser
-open Options
 open Ast.Defs
-
-let init _filename channel : Lexing.lexbuf =
-  Lexing.from_channel channel
-
 }
 
 (* Identifiers *)
@@ -132,8 +126,8 @@ let escape_sequence =
 rule initial = parse
   | whitespace_char_no_newline+   { initial lexbuf }
   | '\n'                          { Lexing.new_line lexbuf; initial_linebegin lexbuf }
-  | "/*"                          { multiline_comment lexbuf; initial lexbuf }
-  | "//"                          { singleline_comment lexbuf; initial lexbuf }
+  | "/*"                          { let b = Buffer.create 7 in multiline_comment b lexbuf; COMMENT_MULTI (Buffer.contents b) }
+  | "//"                          { let b = Buffer.create 7 in singleline_comment b lexbuf; COMMENT_SINGLE (Buffer.contents b) }
   | integer_constant              { CONSTANT (Cst_integer (Lexing.lexeme lexbuf)) }
   | decimal_floating_constant     { CONSTANT (Cst_decimal_float (Lexing.lexeme lexbuf)) }
   | hexadecimal_floating_constant { CONSTANT (Cst_hexadecimal_float (Lexing.lexeme lexbuf)) }
@@ -271,20 +265,19 @@ and hash = parse
       { failwith "Lexer error" }
 
 (* Multi-line comment terminated by "*/" *)
-and multiline_comment = parse
+and multiline_comment b = parse
   | "*/"   { () }
   | eof    { failwith "unterminated comment" }
-  | '\n'   { Lexing.new_line lexbuf; multiline_comment lexbuf }
-  | _      { multiline_comment lexbuf }
+  | '\n'   { Buffer.add_char b '\n'; Lexing.new_line lexbuf; multiline_comment b lexbuf }
+  | _ as c { Buffer.add_char b c; multiline_comment b lexbuf }
 
 (* Single-line comment terminated by a newline *)
-and singleline_comment = parse
+and singleline_comment b = parse
   | '\n'   { Lexing.new_line lexbuf }
   | eof    { () }
-  | _      { singleline_comment lexbuf }
+  | _ as c { Buffer.add_char b c; singleline_comment b lexbuf }
 
 {
-
   (* This lexer chooses between [inital] or [initial_linebegin],
      depending on whether we are at the beginning of the line or
      not. *)
@@ -295,62 +288,5 @@ and singleline_comment = parse
         initial_linebegin lexbuf
       else
         initial lexbuf
-
-  (* In the following, we define a new lexer, which wraps [lexer], and applies
-     the following two transformations to the token stream:
-
-     - A [NAME] token is replaced with a sequence of either [NAME VARIABLE] or
-       [NAME TYPE]. The decision is made via a call to [Context.is_typedefname].
-       The call takes place only when the second element of the sequence is
-       demanded.
-
-     - When [Options.atomic_strict_syntax] is [true] and an opening parenthesis
-       [LPAREN] follows an [ATOMIC] keyword, the parenthesis is replaced by a
-       special token, [ATOMIC_LPAREN], so as to allow the parser to treat it
-       specially. *)
-
-  (* This second lexer is implemented using a 3-state state machine, whose
-     states are as follows. *)
-
-  type lexer_state =
-    | SRegular          (* Nothing to recall from the previous tokens. *)
-    | SAtomic           (* The previous token was [ATOMIC]. If an opening
-                           parenthesis follows, then it needs special care. *)
-    | SIdent of string  (* We have seen an identifier: we have just
-                           emitted a [NAME] token. The next token will be
-                           either [VARIABLE] or [TYPE], depending on
-                           what kind of identifier this is. *)
-
-  let last_id = ref ""
-
-  let lexer : Lexing.lexbuf -> token =
-    let st = ref SRegular in
-    fun lexbuf ->
-      match !st with
-
-      | SIdent id ->
-          st := SRegular;
-          last_id := id;
-          if is_typedefname id then TYPE else VARIABLE
-
-      | SAtomic
-      | SRegular ->
-          let token = lexer lexbuf in
-          match !st, token with
-          | _, NAME id ->
-              st := SIdent id;
-              token
-
-          | SAtomic, LPAREN ->
-              st := SRegular;
-              ATOMIC_LPAREN
-
-          | _, ATOMIC ->
-              st := (if !atomic_strict_syntax then SAtomic else SRegular);
-              token
-
-          | _, _ ->
-              st := SRegular;
-              token
 
 }
