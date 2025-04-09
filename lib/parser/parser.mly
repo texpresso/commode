@@ -689,7 +689,7 @@ direct_declarator:
     { $3 }
 | direct_declarator "[" array_declarator "]"
     { let d, dd = $1 in d, Declarator_array (dd, $3) }
-| direct_declarator "(" scoped(parameter_type_list) ")"
+| direct_declarator "(" scoped(parameter_type_list) ")" attribute_specifier*
     { let d, dd = $1 in
       let ctx, parameters = $3 in
       function_declarator d ctx, Declarator_function (dd, parameters) }
