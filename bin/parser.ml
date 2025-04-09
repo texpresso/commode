@@ -70,11 +70,12 @@ let _ =
             (fun o -> raise (Arg.Bad (Printf.sprintf "Unrecognized option \"%s\"" o)))
             usage_msg;
   let lexbuf = Lexing.from_channel stdin in
-  Context.with_context @@ fun () ->
+  Context.with_context ["_Float128"; "__builtin_va_list"] @@ fun () ->
   let ast =
     try !parser (Lex_state.lexer () Lexer.lexer) lexbuf
     with C11parser.Parser.Error ->
       Utils.fatal_error (Utils.range_of_lexbuf lexbuf) "parse error"
   in
   let doc = Ast.Pprinter.translation_unit_file ast in
-  PPrint.ToChannel.pretty 0.9 80 stdout doc
+  PPrint.ToChannel.pretty 0.9 80 stdout doc;
+  print_newline ()

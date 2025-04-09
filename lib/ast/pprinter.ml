@@ -5,7 +5,7 @@ open PPrint
 let node f e = f e.t
 
 let sep lhs sep rhs =
-  lhs ^^ sep ^/^ rhs
+  group lhs ^^ sep ^/^ group rhs
 
 let (^?^) lhs rhs =
   match is_empty lhs, is_empty rhs with
@@ -15,6 +15,9 @@ let (^?^) lhs rhs =
 
 let (^!^) lhs rhs =
   lhs ^^ hardline ^^ rhs
+
+let (^!>>^) lhs rhs =
+  lhs ^^ nest 2 (hardline ^^ rhs)
 
 let grouped f x = group (f x)
 let spaced_list f = separate_map (break 1) (grouped f)
@@ -89,9 +92,12 @@ and alignment_specifier = function
   | `Align_as_type t -> !^"_Alignas" ^^ parens (type_name t.t)
   | `Align_as_expr e -> !^"_Alignas" ^^ parens (constant_expression e.t)
 
-and attribute_specifier = function
+and attribute_specifier : _ attribute_specifier -> _ = function
   | `Gnu_Attribute ls ->
     !^"__attribute__" ^^ parens (parens (comma_list attribute ls))
+  | `Gnu_Extension -> string "__extension__"
+  | `Gnu_Asm es ->
+    !^"__attribute__" ^^ parens (comma_list (node assignment_expression) es)
 
 and attribute = function
   | (id, None) -> name id.t
@@ -245,6 +251,9 @@ and primary_expression = function
     string_literals s
   | Expression_generic_selection (e, cases) ->
     generic_selection e cases
+  | Expression_statement_extension stmt ->
+    string "__extension__" ^^
+    parens (statement ~followed_by_else:false stmt.t)
   | e ->
     parens (expression e)
 
@@ -431,7 +440,7 @@ and assignment_operator = function
 and expression = function
   | Expression_comma (lhs, rhs) ->
     sep (expression lhs.t) !^"," (assignment_expression rhs.t)
-  | e -> assignment_expression e
+  | e -> group (assignment_expression e)
 
 and constant_expression e = conditional_expression e
 
@@ -452,7 +461,7 @@ and designator = function
 
 (* Declarations *)
 
-let rec declaration = function
+and declaration = function
   | Declaration_var (specs, init) ->
     (declaration_specifiers specs
     ^?^ init_declarator_list init)
@@ -475,13 +484,13 @@ and init_declarator (d, i) =
 
 (* Statements *)
 
-let rec statement ~followed_by_else = function
+and statement ~followed_by_else = function
   (* labeled_statement *)
   | Statement_label {name; body} ->
     general_identifier name.t ^^ !^":"
     ^!^ statement ~followed_by_else body.t
   | Statement_case {case; body} ->
-    !^"case" ^/^ constant_expression case.t ^^ !^":"
+    group (!^"case" ^/^ constant_expression case.t ^^ !^":")
     ^!^ statement ~followed_by_else body.t
   | Statement_default {default=_; body} ->
     !^"default" ^^ !^":"
@@ -521,13 +530,13 @@ let rec statement ~followed_by_else = function
     ) ^/^ statement ~followed_by_else body.t
   (* selection_statement *)
   | Statement_if {cond; then_; else_ = Some else_} ->
-    group (!^"if" ^/^ parens (expression cond.t))
-    ^!^ statement ~followed_by_else:true then_.t
-    ^!^ !^"else" ^/^ statement ~followed_by_else else_.t
+    (group (!^"if" ^/^ parens (expression cond.t))
+    ^!>>^ statement ~followed_by_else:true then_.t)
+    ^!^ !^"else" ^/^ nest 2 (statement ~followed_by_else else_.t)
   | Statement_if {cond; then_; else_ = None } ->
     let doc =
       group (!^"if" ^/^ parens (expression cond.t))
-      ^!^ statement ~followed_by_else:false then_.t
+      ^!>>^ group (statement ~followed_by_else:false then_.t)
     in
     if followed_by_else
     then braces doc

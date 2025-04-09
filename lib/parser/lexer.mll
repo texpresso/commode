@@ -183,10 +183,12 @@ rule initial = parse
   | ";"                           { SEMICOLON }
   | ","                           { COMMA }
   | "."                           { DOT }
+  | "__asm__"                     { GNU_ASM }
   | "__attribute__"               { GNU_ATTRIBUTE }
   | "__extension__"               { GNU_EXTENSION }
   | "_Alignas"                    { ALIGNAS }
   | "_Alignof"                    { ALIGNOF }
+  | "__alignof__"                 { ALIGNOF }
   | "_Atomic"                     { ATOMIC }
   | "_Bool"                       { BOOL }
   | "_Complex"                    { COMPLEX }
@@ -212,6 +214,7 @@ rule initial = parse
   | "goto"                        { GOTO }
   | "if"                          { IF }
   | "inline"                      { INLINE }
+  | "__inline"                    { INLINE }
   | "int"                         { INT }
   | "long"                        { LONG }
   | "register"                    { REGISTER }

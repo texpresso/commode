@@ -137,6 +137,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 %token COMMA ","
 %token DOT "."
 
+%token GNU_ASM       "__asm__"
 %token GNU_ATTRIBUTE "__attribute__"
 %token GNU_EXTENSION "__extension__"
 %token<string> COMMENT_SINGLE
@@ -291,7 +292,8 @@ declarator_typedefname:
 (* End of the helpers, and beginning of the grammar proper: *)
 
 primary_expression:
-  "(" expression ")" { $2 } | inode(primary_expression_) { $1 }
+| "__extension__" primary_expression { $2 }
+| "(" expression ")" { $2 } | inode(primary_expression_) { $1 }
 %inline primary_expression_:
 | var_name
     { Expression_var $1 }
@@ -301,6 +303,8 @@ primary_expression:
     { Expression_string $1 }
 | generic_selection
     { $1 }
+| "__extension__" "(" statement ")"
+    { Expression_statement_extension $3 }
 
 generic_selection:
 | "_Generic" "(" assignment_expression "," comma_list(inode(generic_association)) ")"
@@ -312,11 +316,15 @@ generic_association:
 | "default" ":" assignment_expression
     { Generic_association_default ({startp = $startpos($1); endp = $endpos($1)}, $3) }
 
+%inline argument_list:
+| opt_comma_list(assignment_expression)
+    { $1 }
+
 postfix_expression: primary_expression | inode(postfix_expression_) { $1 }
 %inline postfix_expression_:
 | postfix_expression "[" expression "]"
     { Expression_index ($1, $3) }
-| postfix_expression "(" opt_comma_list(assignment_expression) ")"
+| postfix_expression "(" argument_list ")"
     { Expression_call ($1, $3) }
 | postfix_expression "." general_identifier
     { Expression_dot ($1, $3) }
@@ -513,7 +521,6 @@ declaration_specifier:
    [declaration_specifiers] forbids the ["typedef"] keyword. *)
 
 declaration_specifiers:
-| "__extension__" declaration_specifiers { $2 }
 | list_eq1(type_specifier_unique, declaration_specifier)
     { let ts, ds = $1 in (Ts_unique ts, ds) }
 | list_ge1(type_specifier_nonunique, declaration_specifier)
@@ -578,10 +585,12 @@ type_specifier_unique: inode(type_specifier_unique_) { $1 }
 
 %inline struct_or_union_specifier: inode(struct_or_union_specifier_) { $1 }
 struct_or_union_specifier_:
-| inode(struct_or_union) general_identifier? "{" struct_declaration_list "}"
-    { Struct_def ($1, $2, $4 ) }
-| inode(struct_or_union) general_identifier
-    { Struct_ref ($1, $2) }
+| inode(struct_or_union) attribute_specifier*
+    general_identifier? "{" struct_declaration_list "}"
+    { Struct_def ($1, $3, $5 ) }
+| inode(struct_or_union) attribute_specifier*
+    general_identifier
+    { Struct_ref ($1, $3) }
 
 struct_or_union:
 | "struct" { `Struct }
@@ -616,8 +625,8 @@ specifier_qualifier_list_flag:
     { ($1 :> specifier_qualifier) }
 
 struct_declarator:
-| declarator                         { Field_declarator (snd $1) }
-| ":" constant_expression            { Field_width (None, $2) }
+| declarator { Field_declarator (snd $1) }
+| ":" constant_expression         { Field_width (None, $2) }
 | declarator ":" constant_expression { Field_width (Some (snd $1), $3) }
 
 %inline enum_specifier: inode(enum_specifier_) { $1 }
@@ -658,8 +667,12 @@ alignment_specifier_:
 
 attribute_specifier: inode(attribute_specifier_) { $1 }
 attribute_specifier_:
+| "__extension__"
+    { `Gnu_Extension }
 | "__attribute__" "(" "(" comma_list(attribute) ")" ")"
-  { `Gnu_Attribute $4 }
+    { `Gnu_Attribute $4 }
+| "__asm__" "(" argument_list ")"
+    { `Gnu_Asm $3 }
 
 attribute_identifier:
 | node(keyword) | general_identifier { $1 }
@@ -669,13 +682,13 @@ attribute:
     { ($1, None) }
 | attribute_identifier
     { ($1, None) }
-| attribute_identifier "(" opt_comma_list(assignment_expression) ")"
+| attribute_identifier "(" argument_list ")"
     { ($1, Some $3) }
 
 declarator:
-| direct_declarator
+| direct_declarator attribute_specifier*
     { let d, dd = $1 in other_declarator d, dd }
-| pointer direct_declarator
+| pointer direct_declarator attribute_specifier*
     { let d, dd = $2 in other_declarator d, Declarator_pointer ($1, dd) }
 
 (* The occurrences of [save_context] inside [direct_declarator] and
@@ -691,7 +704,7 @@ direct_declarator:
     { $3 }
 | direct_declarator "[" array_declarator "]"
     { let d, dd = $1 in d, Declarator_array (dd, $3) }
-| direct_declarator "(" scoped(parameter_type_list) ")" attribute_specifier*
+| direct_declarator "(" scoped(parameter_type_list) ")"
     { let d, dd = $1 in
       let ctx, parameters = $3 in
       function_declarator d ctx, Declarator_function (dd, parameters) }
@@ -908,3 +921,4 @@ keyword:
 | "while"            { "while"          }
 | "__attribute__"    { "__attribute__"  }
 | "__extension__"    { "__extension__"  }
+| "__asm__"          { "__asm__"  }

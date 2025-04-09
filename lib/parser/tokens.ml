@@ -60,6 +60,7 @@ type token = Parser.token =
   | GOTO
   | GNU_EXTENSION
   | GNU_ATTRIBUTE
+  | GNU_ASM
   | GEQ
   | GENERIC
   | FOR

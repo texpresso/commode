@@ -87,6 +87,8 @@ type ('exp, 'typ) alignment_specifier = [
 
 type 'exp attribute_specifier = [
   | `Gnu_Attribute of (string node * 'exp list option) list
+  | `Gnu_Extension
+  | `Gnu_Asm of 'exp list
 ] [@@deriving show { with_path = false }]
 
 type type_spec = [

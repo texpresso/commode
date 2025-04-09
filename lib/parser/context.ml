@@ -39,8 +39,9 @@ type context = StringSet.t
 
 let empty_context = StringSet.empty
 
-let with_context ?(context=empty_context) f =
+let with_context types ?(context=empty_context) f =
   let prev = !current in
+  let context = List.fold_right StringSet.add types context in
   let context = ref context in
   current := Some context;
   match f () with

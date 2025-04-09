@@ -35,7 +35,7 @@ type context
 val empty_context : context
 
 (* For users of the parser: always call with a context set *)
-val with_context : ?context:context -> (unit -> 'a) -> context * 'a
+val with_context : string list -> ?context:context -> (unit -> 'a) -> context * 'a
 
 (* Only for internal use *)
 

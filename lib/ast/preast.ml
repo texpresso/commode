@@ -52,6 +52,7 @@ and expression_ =
   | Expression_sizeof_expr of expression
   | Expression_sizeof_type of type_name
   | Expression_alignof_type of type_name
+  | Expression_statement_extension of statement
 
 and generic_association = generic_association_ node
 and generic_association_ =
@@ -127,7 +128,8 @@ and struct_declarator =
 and specifier_qualifier =
   [ type_qualifier
   | (expression, type_name) alignment_specifier
-  | expression attribute_specifier ] node
+  | expression attribute_specifier
+  | `Gnu_Extension ] node
 
 and parameter_type_list =
   | Parameters_fixed of parameter_declaration list
@@ -175,6 +177,7 @@ and declaration_specifier = [
   | function_specifier
   | (expression, type_name) alignment_specifier
   | expression attribute_specifier
+  | `Gnu_Extension
 ] node
 
 and type_specifier =
