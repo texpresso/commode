@@ -184,6 +184,7 @@ rule initial = parse
   | ","                           { COMMA }
   | "."                           { DOT }
   | "__attribute__"               { GNU_ATTRIBUTE }
+  | "__extension__"               { GNU_EXTENSION }
   | "_Alignas"                    { ALIGNAS }
   | "_Alignof"                    { ALIGNOF }
   | "_Atomic"                     { ATOMIC }

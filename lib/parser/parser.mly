@@ -138,6 +138,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 %token DOT "."
 
 %token GNU_ATTRIBUTE "__attribute__"
+%token GNU_EXTENSION "__extension__"
 %token<string> COMMENT_SINGLE
 %token<string> COMMENT_MULTI
 %token<Ast.Defs.line_directive> LINE_DIRECTIVE
@@ -512,7 +513,8 @@ declaration_specifier:
    [declaration_specifiers] forbids the ["typedef"] keyword. *)
 
 declaration_specifiers:
-| list_eq1(type_specifier_unique,    declaration_specifier)
+| "__extension__" declaration_specifiers { $2 }
+| list_eq1(type_specifier_unique, declaration_specifier)
     { let ts, ds = $1 in (Ts_unique ts, ds) }
 | list_ge1(type_specifier_nonunique, declaration_specifier)
     { let ts, ds = $1 in (Ts_nonunique ts, ds) }
@@ -905,3 +907,4 @@ keyword:
 | "volatile"         { "volatile"       }
 | "while"            { "while"          }
 | "__attribute__"    { "__attribute__"  }
+| "__extension__"    { "__extension__"  }
