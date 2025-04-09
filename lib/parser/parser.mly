@@ -846,10 +846,10 @@ function_definition1:
       (ctx, $1, $2) }
 
 function_definition:
-| function_definition1 declaration* inode(compound_statement)
+| function_definition1 inode(compound_statement)
     { let (ctx, spec, (_, declarator)) = $1 in
       restore_context ctx;
-      Function_definition (spec, declarator, $2, $3) }
+      Function_definition (spec, declarator, [], $2) }
 
 keyword:
 | "_Alignas"         { "_Alignas"       }
