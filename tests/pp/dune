@@ -1,0 +1,7 @@
+(executable
+ (name random_edits)
+ (libraries pp))
+
+(cram
+ (deps %{bin:preprocess} %{bin:typer} %{exe:random_edits.exe} (glob_files *.c) (glob_files *.h)
+       (glob_files include/*.h) (glob_files sys/*.h)))

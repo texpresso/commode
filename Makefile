@@ -26,13 +26,17 @@
 # (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 # SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-.PHONY: all test clean
+.PHONY: all test check-targets clean
 
 all:
 	dune build
 
 test:
 	dune runtest
+
+# Compare the target models of the typer with clang (needs clang)
+check-targets: all
+	python3 tests/typer/check_targets.py
 
 clean:
 	dune clean

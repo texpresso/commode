@@ -8,4 +8,10 @@
  (name typer)
  (public_name typer)
  (modules typer)
- (libraries c11parser))
+ (libraries c11parser typing frontend pp target))
+
+(executable
+ (name preprocess)
+ (public_name preprocess)
+ (modules preprocess)
+ (libraries pp target))
