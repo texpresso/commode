@@ -184,11 +184,13 @@ rule initial = parse
   | ","                           { COMMA }
   | "."                           { DOT }
   | "__asm__"                     { GNU_ASM }
+  | "__asm"                       { GNU_ASM }
   | "__attribute__"               { GNU_ATTRIBUTE }
   | "__extension__"               { GNU_EXTENSION }
   | "_Alignas"                    { ALIGNAS }
   | "_Alignof"                    { ALIGNOF }
   | "__alignof__"                 { ALIGNOF }
+  | "__alignof"                   { ALIGNOF }
   | "_Atomic"                     { ATOMIC }
   | "_Bool"                       { BOOL }
   | "_Complex"                    { COMPLEX }
@@ -202,6 +204,8 @@ rule initial = parse
   | "case"                        { CASE }
   | "char"                        { CHAR }
   | "const"                       { CONST }
+  | "__const"                     { CONST }
+  | "__const__"                   { CONST }
   | "continue"                    { CONTINUE }
   | "default"                     { DEFAULT }
   | "do"                          { DO }
@@ -215,14 +219,18 @@ rule initial = parse
   | "if"                          { IF }
   | "inline"                      { INLINE }
   | "__inline"                    { INLINE }
+  | "__inline__"                  { INLINE }
   | "int"                         { INT }
   | "long"                        { LONG }
   | "register"                    { REGISTER }
   | "restrict"                    { RESTRICT }
   | "__restrict"                  { RESTRICT }
+  | "__restrict__"                { RESTRICT }
   | "return"                      { RETURN }
   | "short"                       { SHORT }
   | "signed"                      { SIGNED }
+  | "__signed"                    { SIGNED }
+  | "__signed__"                  { SIGNED }
   | "sizeof"                      { SIZEOF }
   | "static"                      { STATIC }
   | "struct"                      { STRUCT }
@@ -232,6 +240,8 @@ rule initial = parse
   | "unsigned"                    { UNSIGNED }
   | "void"                        { VOID }
   | "volatile"                    { VOLATILE }
+  | "__volatile"                  { VOLATILE }
+  | "__volatile__"                { VOLATILE }
   | "while"                       { WHILE }
   | identifier as id              { NAME id }
   | eof                           { EOF }
@@ -257,7 +267,7 @@ and char_literal b = parse
   | ""         { char b lexbuf; char_literal b lexbuf }
 
 and string_literal b = parse
-  | '\"'       { Buffer.add_char b '\'' }
+  | '\"'       { Buffer.add_char b '"' }
   | '\n' | eof { error lexbuf "missing terminating '\"' character" }
   | ""         { char b lexbuf; string_literal b lexbuf }
 
