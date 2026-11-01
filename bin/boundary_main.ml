@@ -112,6 +112,7 @@ let () =
               (fun oc ->
                  let transform = Option.map (fun _ ->
                      Trail.transform ?annotations ~polls:!polls t) !trail in
+                 if !trail <> None then output_string oc (Trail.preamble ());
                  Boundary.print_unit ?transform names oc t tu))
         tus)
     !out_dir

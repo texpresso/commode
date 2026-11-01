@@ -47,6 +47,8 @@ void *kernel_trail_store_string(void *p);
 void *kernel_trail_store_in(void *p, size_t n, void *var, size_t size, unsigned *stamps);
 void kernel_trail_region(void *p, size_t n);
 void kernel_trail_region_stamped(void *p, size_t n, unsigned *stamps);
+/* The epoch of the stamps while a checkpoint is live, 0 otherwise */
+extern unsigned int kernel_trail_live_epoch;
 /* Set when a stop is requested: the kernel then calls kernel_trail_poll */
 extern _Atomic int kernel_trail_stopping;
 void kernel_trail_poll(void);

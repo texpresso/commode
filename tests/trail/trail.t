@@ -55,30 +55,30 @@ The transformed kernel:
   static int count__calls;
   int kernel_body_count(void)
   {
-    return ++*(int *)kernel_trail_store_in((void *)&count__calls, 4UL, (void *)&count__calls, 4UL, kernel_trail_stamps__count__calls);
+    return ++*(int *)kernel_trail_log_in((void *)&count__calls, 4UL, (void *)&count__calls, 4UL, kernel_trail_stamps__count__calls);
   }
   void kernel_body_push(int v)
   {
     struct node *n = kernel_trail_malloc(16UL);
-    *(int *)kernel_trail_store((void *)&n->value, 4UL) = v;
-    ((struct node *)kernel_trail_store((void *)&*n, 16UL))->marked = 0;
-    *(struct node **)kernel_trail_store((void *)&n->next, 8UL) = list;
-    *(struct node **)kernel_trail_store_in((void *)&list, 8UL, (void *)&list, 8UL, kernel_trail_stamps__list) = n;
-    *(int *)kernel_trail_store_in((void *)&total, 4UL, (void *)&total, 4UL, kernel_trail_stamps__total) += v;
+    *(int *)kernel_trail_log((void *)&n->value, 4UL) = v;
+    ((struct node *)kernel_trail_log((void *)&*n, 16UL))->marked = 0;
+    *(struct node **)kernel_trail_log((void *)&n->next, 8UL) = list;
+    *(struct node **)kernel_trail_log_in((void *)&list, 8UL, (void *)&list, 8UL, kernel_trail_stamps__list) = n;
+    *(int *)kernel_trail_log_in((void *)&total, 4UL, (void *)&total, 4UL, kernel_trail_stamps__total) += v;
   }
   void kernel_body_pop(void)
   {
     struct node *n = list;
     if (!n)
       return;
-    *(struct node **)kernel_trail_store_in((void *)&list, 8UL, (void *)&list, 8UL, kernel_trail_stamps__list) = n->next;
-    *(int *)kernel_trail_store_in((void *)&total, 4UL, (void *)&total, 4UL, kernel_trail_stamps__total) -= n->value;
+    *(struct node **)kernel_trail_log_in((void *)&list, 8UL, (void *)&list, 8UL, kernel_trail_stamps__list) = n->next;
+    *(int *)kernel_trail_log_in((void *)&total, 4UL, (void *)&total, 4UL, kernel_trail_stamps__total) -= n->value;
     kernel_trail_free(n);
   }
   void kernel_body_mark(void)
   {
     for (struct node *n = list; n; n = n->next)
-      ((struct node *)kernel_trail_store((void *)&*n, 16UL))->marked = 1;
+      ((struct node *)kernel_trail_log((void *)&*n, 16UL))->marked = 1;
   }
   void kernel_body_rename_to(const char *s)
   {
@@ -86,8 +86,8 @@ The transformed kernel:
   }
   void kernel_body_blank(void)
   {
-    prim_fill((char *)kernel_trail_store((void *)name, (unsigned long)5), 5, 45);
-    *(int *)kernel_trail_store_in((void *)&total, 4UL, (void *)&total, 4UL, kernel_trail_stamps__total) += prim_peek(name);
+    prim_fill((char *)kernel_trail_log((void *)name, (unsigned long)5), 5, 45);
+    *(int *)kernel_trail_log_in((void *)&total, 4UL, (void *)&total, 4UL, kernel_trail_stamps__total) += prim_peek(name);
   }
   void kernel_body_spin(void)
   {
@@ -99,7 +99,7 @@ The transformed kernel:
         if (kernel_trail_stopping)
           kernel_trail_poll();
         {
-          (*(int *)kernel_trail_store_in((void *)&total, 4UL, (void *)&total, 4UL, kernel_trail_stamps__total))++;
+          (*(int *)kernel_trail_log_in((void *)&total, 4UL, (void *)&total, 4UL, kernel_trail_stamps__total))++;
           prim_tick();
         }
       }

@@ -212,6 +212,15 @@ static struct entry *trail;
 static size_t length, capacity, logged;
 static size_t *marks, depth, marks_cap;
 static uint32_t epoch = 1;
+/* the epoch while a checkpoint is live, 0 otherwise: read by the fast
+   paths of the transformed kernel */
+unsigned int kernel_trail_live_epoch;
+
+static void next_epoch(void)
+{
+  if (++epoch == 0) epoch = 1;
+  kernel_trail_live_epoch = epoch;
+}
 static int registered;
 
 static void push(enum kind kind, void *addr, uint32_t len)
@@ -305,7 +314,7 @@ kernel_checkpoint_t kernel_trail_checkpoint(void)
     marks = xrealloc(marks, marks_cap * sizeof *marks);
   }
   marks[depth++] = length;
-  epoch++;
+  next_epoch();
   return depth - 1;
 }
 
@@ -333,7 +342,7 @@ void kernel_trail_backtrack(kernel_checkpoint_t c)
     }
   }
   depth = c + 1;
-  epoch++;
+  next_epoch();
 }
 
 void kernel_trail_release(kernel_checkpoint_t c)
@@ -341,6 +350,7 @@ void kernel_trail_release(kernel_checkpoint_t c)
   if (c >= depth) return;
   depth = c;
   if (depth > 0) return;
+  kernel_trail_live_epoch = 0;
   for (size_t k = 0; k < length; k++)
     if (trail[k].kind == FREE) {
       size_t i = block(trail[k].addr);
