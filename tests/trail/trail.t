@@ -1,9 +1,10 @@
 The kernel logs its mutations to the trail. spin never returns: it polls
 the stop flag, which the primitive tick sets after 1000 calls. The driver
-uses the interface of the kernel: its entry points are given.
+uses the interface of the kernel: its entry points are given. The
+annotations give what the primitives fill and peek do with their buffer.
 
-  $ E="-entry push -entry pop -entry mark -entry rename_to -entry count -entry spin -entry list -entry total -entry name"
-  $ boundary -cc-system-dirs gcc $E -report report.txt -header prims.h -defaults prims.c -interface kernel.h -trail entries.c -poll spin -out-dir out kernel.c
+  $ E="-entry push -entry pop -entry mark -entry rename_to -entry count -entry spin -entry blank -entry list -entry total -entry name"
+  $ boundary -cc-system-dirs gcc $E -report report.txt -header prims.h -defaults prims.c -interface kernel.h -trail entries.c -poll spin -annotations trail.annot -out-dir out kernel.c
   $ sed -n '/^Entry/,/^$/p;/^Primitive/,$p' report.txt
   Entry points:
     function push
@@ -12,11 +13,16 @@ uses the interface of the kernel: its entry points are given.
     function rename_to
     function count
     function spin
+    function blank
     variable list
     variable total
     variable name
   
-  Primitive functions (1):
+  Primitive functions (3):
+    void fill(char *buf, unsigned long n, char c);
+        external; used by blank
+    int peek(char *buf);
+        external; used by blank
     void tick(void);
         external; used by spin
   
@@ -30,7 +36,7 @@ uses the interface of the kernel: its entry points are given.
     name: 16 bytes (kernel.c)
     total: 4 bytes (kernel.c)
   
-  Primitives that may write kernel buffers of unknown extent (0):
+  Primitives that may write kernel buffers of unknown extent, not annotated (0):
 
 The transformed kernel:
 
@@ -44,6 +50,8 @@ The transformed kernel:
   int total;
   char name[16];
   void prim_tick(void);
+  void prim_fill(char *buf, unsigned long n, char c);
+  int prim_peek(char *buf);
   static int count__calls;
   int kernel_body_count(void)
   {
@@ -75,6 +83,11 @@ The transformed kernel:
   void kernel_body_rename_to(const char *s)
   {
     kernel_trail_strcpy(name, s);
+  }
+  void kernel_body_blank(void)
+  {
+    prim_fill((char *)kernel_trail_store((void *)name, (unsigned long)5), 5, 45);
+    *(int *)kernel_trail_store_in((void *)&total, 4UL, (void *)&total, 4UL, kernel_trail_stamps__total) += prim_peek(name);
   }
   void kernel_body_spin(void)
   {
@@ -186,16 +199,27 @@ The registration of the state and the interruptible entry points:
     kernel_body_spin();
     kernel_trail_leave();
   }
+  
+  extern void kernel_body_blank(void);
+  void blank(void)
+  {
+    if (setjmp(*kernel_trail_enter()) != 0) {
+      kernel_trail_leave();
+      return;
+    }
+    kernel_body_blank();
+    kernel_trail_leave();
+  }
 
 Backtracking restores globals, heap blocks (freed or allocated since the
-checkpoint), bit-fields, the static local of count, and what strcpy
-wrote; an interrupted call returns from its entry point.
+checkpoint), bit-fields, the static local of count, and what strcpy and
+the primitive fill wrote; an interrupted call returns from its entry point.
 
   $ R=../../runtime
   $ for f in out/kernel.c entries.c prims.c $R/kernel_trail.c driver.c; do gcc -std=gnu11 -Wall -Werror -fno-stack-protector -I $R -I . -c $f -o $(basename $f .c).o || exit 1; done
   $ gcc kernel.o entries.o prims.o kernel_trail.o driver.o -o run && ./run
   checkpoint: total 3, name "before", list 2 1
-  modified: total 5, name "after", list 4 1*
+  modified: total 6, name "-----e", list 4 1*
   logged 8 words, trail of 12 entries
   backtracked: total 3, name "before", list 2 1
   count() = 2

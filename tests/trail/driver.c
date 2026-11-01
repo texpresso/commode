@@ -5,6 +5,8 @@
 
 static int ticks;
 void tick(void) { if (++ticks == 1000) kernel_trail_request_stop(); }
+void fill(char *buf, unsigned long n, char c) { for (unsigned long i = 0; i < n; i++) buf[i] = c; }
+int peek(char *buf) { return buf[0] == '-'; }
 
 static void show(const char *when)
 {
@@ -19,7 +21,7 @@ int main(void)
   push(1); push(2); rename_to("before"); count();
   show("checkpoint");
   kernel_checkpoint_t c = kernel_trail_checkpoint();
-  push(3); mark(); pop(); pop(); push(4); rename_to("after"); count();
+  blank(); push(3); mark(); pop(); pop(); push(4); count();
   show("modified");
   printf("logged %zu words, trail of %zu entries\n", kernel_trail_logged(), kernel_trail_length());
   kernel_trail_backtrack(c);

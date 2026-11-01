@@ -264,6 +264,12 @@ void *kernel_trail_store(void *p, size_t n)
   return p;
 }
 
+void *kernel_trail_store_string(void *p)
+{
+  if (depth == 0 || !p) return p;
+  return kernel_trail_store(p, strlen(p) + 1);
+}
+
 void *kernel_trail_store_in(void *p, size_t n, void *var, size_t size, unsigned *stamps)
 {
   if (depth == 0 || n == 0) return p;

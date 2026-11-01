@@ -26,7 +26,14 @@
    find. One per line, # starts a comment:
    - [gives PRIM PARAM...]: the blocks passed to the primitive PRIM as
      these parameters leave the kernel, the primitive frees or keeps them;
-     backtracking does not free them. *)
+     backtracking does not free them;
+   - [writes PRIM PARAM SIZE]: PRIM writes at most SIZE bytes through
+     PARAM, which are logged before the call; SIZE is a number, another
+     parameter (whose argument must have no side effects), or [string]:
+     the length of the string PARAM points to, with its terminating zero;
+   - [reads PRIM PARAM...]: PRIM does not write through these parameters.
+   By default, the pointee of a pointer parameter is logged, if it is
+   complete and not a buffer (char or void). *)
 
 open Typing.Types
 
@@ -65,15 +72,24 @@ let prepare (p : program) =
 
 (* Annotations *)
 
-type annotations = {
-  (* primitive, and the parameters it takes ownership of *)
-  gives: (string * string list) list;
-}
+type size =
+  | Bytes of int
+  | Param of string
+  | String
 
-let no_annotations = { gives = [] }
+type action =
+  | Give
+  | Write of size
+  | Read
+
+(* primitive, parameter, and what the primitive does with it *)
+type annotations = (string * string * action) list
+
+let no_annotations = []
 
 let parse_annotations path =
-  let gives = ref [] in
+  let l = ref [] in
+  let add prim action params = List.iter (fun p -> l := (prim, p, action) :: !l) params in
   In_channel.with_open_text path In_channel.input_lines
   |> List.iteri (fun i line ->
       let line = match String.index_opt line '#' with
@@ -81,26 +97,49 @@ let parse_annotations path =
         | None -> line in
       match String.split_on_char ' ' line |> List.filter (( <> ) "") with
       | [] -> ()
-      | "gives" :: prim :: (_ :: _ as params) -> gives := (prim, params) :: !gives
+      | "gives" :: prim :: (_ :: _ as params) -> add prim Give params
+      | "reads" :: prim :: (_ :: _ as params) -> add prim Read params
+      | ["writes"; prim; param; size] ->
+        let size = match int_of_string_opt size with
+          | Some n -> Bytes n
+          | None when size = "string" -> String
+          | None -> Param size in
+        add prim (Write size) [param]
       | _ -> failwith (Printf.sprintf "%s:%d: invalid annotation" path (i + 1)));
-  { gives = List.rev !gives }
+  List.rev !l
 
-(* Check the annotations against the primitives: the indices of the given
-   parameters, by primitive *)
-let resolve (t : Boundary.t) a =
-  List.map (fun (prim, params) ->
-      let fail fmt = Printf.ksprintf failwith ("annotation 'gives %s': " ^^ fmt) prim in
-      match Hashtbl.find_opt t.prims prim with
-      | None -> fail "not a primitive"
-      | Some p ->
-        let f = match p.p_var.v_ty.desc with Func f -> f | _ -> fail "not a function" in
-        prim, List.map (fun name ->
-            let rec index i = function
-              | [] -> fail "no parameter '%s'" name
-              | (pa : param) :: _ when pa.pname = Some name -> i
-              | _ :: l -> index (i + 1) l in
-            index 0 f.params) params)
-    a.gives
+type resolved_size = R_bytes of int | R_arg of int | R_string
+
+type resolved = R_give | R_write of resolved_size | R_read
+
+(* Check the annotations against the primitives: by primitive, the
+   indices of the annotated parameters and what is done with them *)
+let resolve (t : Boundary.t) (a : annotations) =
+  let by_prim = Hashtbl.create 17 in
+  List.iter (fun (prim, param, action) ->
+      let fail fmt = Printf.ksprintf failwith ("annotation of %s(%s): " ^^ fmt) prim param in
+      let f = match Hashtbl.find_opt t.prims prim with
+        | None -> fail "not a primitive"
+        | Some p -> match p.p_var.v_ty.desc with Func f -> f | _ -> fail "not a function" in
+      let index name =
+        let rec go i = function
+          | [] -> fail "no parameter '%s'" name
+          | (pa : param) :: _ when pa.pname = Some name -> i
+          | _ :: l -> go (i + 1) l in
+        go 0 f.params in
+      let i = index param in
+      let r = match action with
+        | Give -> R_give
+        | Read -> R_read
+        | Write (Bytes n) -> R_write (R_bytes n)
+        | Write String -> R_write R_string
+        | Write (Param p) -> R_write (R_arg (index p))
+      in
+      let l = Option.value (Hashtbl.find_opt by_prim prim) ~default:[] in
+      if List.mem_assoc i l then fail "annotated twice";
+      Hashtbl.replace by_prim prim ((i, r) :: l))
+    a;
+  by_prim
 
 (* Runtime functions used by the transformed kernel *)
 
@@ -116,6 +155,7 @@ let store_fn = lazy (runtime_fn "store" void_ptr [void_ptr; Ty.size_t ()])
 let region_fn = lazy (runtime_fn "region" Ty.void [void_ptr; Ty.size_t ()])
 let poll_fn = lazy (runtime_fn "poll" Ty.void [])
 let give_fn = lazy (runtime_fn "give" void_ptr [void_ptr])
+let store_string_fn = lazy (runtime_fn "store_string" void_ptr [void_ptr])
 let store_in_fn = lazy (runtime_fn "store_in" void_ptr
                           [void_ptr; Ty.size_t (); void_ptr; Ty.size_t (); Ty.ptr Ty.uint])
 let region_stamped_fn = lazy (runtime_fn "region_stamped" Ty.void
@@ -201,7 +241,19 @@ let written_pointee ty = match ty.desc with
 
 let given p = cast p.ty (Boundary.call_of (Lazy.force give_fn) [cast void_ptr p] void_ptr)
 
-let instrument_expr ~gives ~stamped (t : Boundary.t) e =
+let logged_string p =
+  cast p.ty (Boundary.call_of (Lazy.force store_string_fn) [cast void_ptr p] void_ptr)
+
+(* Whether evaluating [e] twice is the same as evaluating it once *)
+let rec pure e = match e.e with
+  | Const_int _ | Const_float _ | Enum_const _ | String _ | Var _ | Sizeof_vla _
+  | Label_addr _ -> true
+  | Unop (_, a) | Cast {arg = a; _} | Decay a | Member (a, _) | Addr a | Deref a -> pure a
+  | Binop (_, a, b) | Comma (a, b) | Index (a, b) -> pure a && pure b
+  | Cond (a, b, c) -> pure a && pure b && pure c
+  | Assign _ | Incdec _ | Call _ | Compound_literal _ | Stmt_expr _ | Va_arg _ -> false
+
+let instrument_expr ~annotated ~stamped (t : Boundary.t) e =
   match e.e with
   | Assign (op, lv, rhs) when not (local_object lv) ->
     { e with e = Assign (op, log_lvalue ~stamped lv, rhs) }
@@ -210,10 +262,24 @@ let instrument_expr ~gives ~stamped (t : Boundary.t) e =
   | Call (f, args) ->
     begin match (Boundary.strip f).e with
       | Var v when Boundary.is_external v && Hashtbl.mem t.prims v.v_name ->
-        let given_params = Option.value (List.assoc_opt v.v_name gives) ~default:[] in
+        let annotated = Option.value (Hashtbl.find_opt annotated v.v_name) ~default:[] in
+        let original = Array.of_list args in
         let args = List.mapi (fun i a ->
-            if List.mem i given_params then given a
-            else match written_pointee a.ty with
+            match List.assoc_opt i annotated with
+            | Some R_give -> given a
+            | Some R_read -> a
+            | Some (R_write (R_bytes n)) ->
+              logged a (Expr.mk (Ty.size_t ()) (Const_int (Int64.of_int n)))
+            | Some (R_write R_string) -> logged_string a
+            | Some (R_write (R_arg j)) ->
+              let n = original.(j) in
+              if not (pure n) then
+                failwith (Printf.sprintf
+                            "a call to %s: the size of a written buffer has side effects"
+                            v.v_name);
+              logged a (cast (Ty.size_t ()) n)
+            | None ->
+              match written_pointee a.ty with
               | Some p when not (is_buffer p) && Ty.is_complete p -> logged a (size_of p)
               | _ -> a) args in
         { e with e = Call (f, args) }
@@ -222,11 +288,14 @@ let instrument_expr ~gives ~stamped (t : Boundary.t) e =
   | _ -> e
 
 (* Primitives that may write buffers of the kernel, of unknown extent *)
-let buffer_prims (t : Boundary.t) =
+let buffer_prims ?(annotations = no_annotations) (t : Boundary.t) =
+  let annotated = resolve t annotations in
   Boundary.sorted_prims t |> List.filter_map (fun (name, (p : Boundary.prim)) ->
+      let done_ = Option.value (Hashtbl.find_opt annotated name) ~default:[] in
       match p.p_var.v_ty.desc with
       | Func f ->
-        let params = List.filteri (fun _ (pa : param) ->
+        let params = List.filteri (fun i (pa : param) ->
+            not (List.mem_assoc i done_) &&
             match written_pointee pa.pty with
             | Some p -> is_buffer p
             | None -> false) f.params in
@@ -283,7 +352,7 @@ let is_entry_function (t : Boundary.t) name =
    entries *)
 let transform ?(annotations = no_annotations) ~polls (t : Boundary.t)
     (tu : Boundary.tu) (p : program) =
-  let gives = resolve t annotations in
+  let annotated = resolve t annotations in
   let renamed = Hashtbl.create 17 in
   let p = List.concat_map (function
       | D_func ({var; body; _} as d) ->
@@ -324,7 +393,7 @@ let transform ?(annotations = no_annotations) ~polls (t : Boundary.t)
       Some (v, s)
     | None -> None
   in
-  let p = Typing.Rewrite.program (instrument_expr ~gives ~stamped t) p in
+  let p = Typing.Rewrite.program (instrument_expr ~annotated ~stamped t) p in
   (* the registration of the state defined in this unit, with the stamps
      of its variables *)
   let own = List.filter (fun ((n : Boundary.node), _) -> n.n_tu == tu) state in
@@ -344,7 +413,8 @@ let transform ?(annotations = no_annotations) ~polls (t : Boundary.t)
   let register = D_func { var = reg; storage = Auto; spec = no_spec; ty = reg.v_ty;
                           params = []; body = S_block state } in
   let decls = List.map (fun f -> Boundary.extern_decl (Lazy.force f))
-      [store_fn; region_fn; poll_fn; give_fn; store_in_fn; region_stamped_fn; stopping_var] in
+      [store_fn; region_fn; poll_fn; give_fn; store_string_fn; store_in_fn;
+       region_stamped_fn; stopping_var] in
   let rename v =
     match Hashtbl.find_opt renamed v.v_id with
     | Some n -> Some n
@@ -391,9 +461,9 @@ let entries_file ~header oc (t : Boundary.t) =
       end)
     t.entries
 
-let report oc t =
-  let l = buffer_prims t in
-  Printf.fprintf oc "\nPrimitives that may write kernel buffers of unknown extent (%d):\n"
+let report ?annotations oc t =
+  let l = buffer_prims ?annotations t in
+  Printf.fprintf oc "\nPrimitives that may write kernel buffers of unknown extent, not annotated (%d):\n"
     (List.length l);
   List.iter (fun (name, params) ->
       Printf.fprintf oc "  %s: %s\n" name

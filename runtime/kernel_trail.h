@@ -42,6 +42,8 @@ size_t kernel_trail_logged(void);
 /* For the transformed kernel */
 
 void *kernel_trail_store(void *p, size_t n);
+/* Log the string at [p], with its terminating zero */
+void *kernel_trail_store_string(void *p);
 void *kernel_trail_store_in(void *p, size_t n, void *var, size_t size, unsigned *stamps);
 void kernel_trail_region(void *p, size_t n);
 void kernel_trail_region_stamped(void *p, size_t n, unsigned *stamps);

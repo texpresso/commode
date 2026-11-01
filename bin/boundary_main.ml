@@ -90,7 +90,7 @@ let () =
     | None -> Boundary.report names stdout t
     | Some f -> with_out f (fun oc ->
         Boundary.report names oc t;
-        if !trail <> None then Trail.report oc t)
+        if !trail <> None then Trail.report ?annotations oc t)
   end;
   Option.iter (fun f ->
       with_out f (fun oc -> Boundary.prims_header names ~guard:(guard f) oc t)) !header;

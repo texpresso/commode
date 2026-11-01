@@ -1,0 +1,3 @@
+# fill writes n bytes of buf, peek only reads it
+writes fill buf n
+reads peek buf
