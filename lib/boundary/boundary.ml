@@ -22,6 +22,9 @@
    - the outside reaches the kernel through an interface header, where the
      variables of the kernel are deeply const; a variable that the outside
      writes gets a setter, part of the kernel;
+   - the static inline functions that the outside gets from the headers of
+     the kernel (those that a kernel unit defines too) are helpers: they
+     are defined in the interface, and must not write kernel state;
    - its unreachable definitions are removed.
    A default implementation of the primitives calls the original functions;
    variadic ones need a thunk in assembly. *)
@@ -184,6 +187,10 @@ type t = {
   prims: (string, prim) Hashtbl.t;
   (* kernel symbols used outside of the kernel *)
   exported: (string, export) Hashtbl.t;
+  (* helpers, after the helpers they call, with their kernel definition *)
+  helpers: (tu * decl) list;
+  (* symbols defined outside of the kernel that helpers refer to *)
+  helper_externs: var list;
 }
 
 (* A primitive, with its declaration in the first unit that uses it *)
@@ -234,6 +241,20 @@ let analyze ?(entries = []) (tus : tu list) =
   let nodes = Hashtbl.create 997 in
   let outside_defs = Hashtbl.create 97 in
   let outside_uses = Hashtbl.create 97 in
+  (* static inline functions of the kernel, by name *)
+  let inlines = Hashtbl.create 97 in
+  List.iter (fun tu ->
+      if tu.kernel then
+        List.iter (function
+            | D_func {var; storage = Static; spec = {inline = true; _}; _} as d
+              when not (Hashtbl.mem inlines var.v_name) ->
+              Hashtbl.add inlines var.v_name (tu, d)
+            | _ -> ())
+          tu.program)
+    tus;
+  let is_helper v =
+    v.v_storage = Static && Ty.is_function v.v_ty && Hashtbl.mem inlines v.v_name in
+  let helper_copies = ref [] in
   let use name =
     match Hashtbl.find_opt outside_uses name with
     | Some x -> x
@@ -256,6 +277,10 @@ let analyze ?(entries = []) (tus : tu list) =
                                     n_escapes = c.escapes })
       else
         scan_unit (Hashtbl.create 7) tu (fun v c ->
+            if is_helper v then
+              (if not (List.mem v.v_name !helper_copies) then
+                 helper_copies := v.v_name :: !helper_copies)
+            else begin
             if is_external v then Hashtbl.replace outside_defs v.v_name tu;
             let user = v.v_name in
             List.iter (fun (r, _) ->
@@ -267,8 +292,65 @@ let analyze ?(entries = []) (tus : tu list) =
             List.iter (fun r -> if is_external r then (use r.v_name).x_written <- true)
               c.writes;
             List.iter (fun r -> if is_external r then (use r.v_name).x_addr <- true)
-              c.addrs))
+              c.addrs
+            end))
     tus;
+  (* helpers: the static inline functions that the outside gets from
+     kernel headers, those that use the kernel directly or through other
+     helpers; the others come from shared headers *)
+  let infos = Hashtbl.create 97 in
+  let rec info name =
+    match Hashtbl.find_opt infos name with
+    | Some i -> i
+    | None ->
+      let tu, d = Hashtbl.find inlines name in
+      let c = collector (Hashtbl.create 7) in
+      (match d with D_func {body; _} -> stmt c body | _ -> ());
+      let fail fmt = Printf.ksprintf failwith ("helper '%s' " ^^ fmt) name in
+      let kernel_refs = ref [] and externs = ref [] and callees = ref [] in
+      List.iter (fun (r, _) ->
+          if is_external r then begin
+            if Hashtbl.mem nodes (Ext r.v_name) then
+              kernel_refs := r.v_name :: !kernel_refs
+            else if not (is_builtin r.v_name || List.memq r !externs) then
+              externs := r :: !externs
+          end
+          else if r.v_global then
+            if is_helper r then
+              (if r.v_name <> name && not (List.mem r.v_name !callees) then
+                 callees := r.v_name :: !callees)
+            else fail "uses '%s', private to the kernel" r.v_name)
+        c.refs;
+      Hashtbl.add infos name (tu, d, [], [], [], false);
+      let callees = List.rev !callees in
+      let uses_kernel = !kernel_refs <> []
+                        || List.exists (fun n -> let _, _, _, _, _, k = info n in k) callees in
+      if uses_kernel then
+        List.iter (fun r -> if r.v_global then fail "writes '%s'" r.v_name) c.writes;
+      let i = (tu, d, List.rev !kernel_refs, List.rev !externs, callees, uses_kernel) in
+      Hashtbl.replace infos name i;
+      i
+  in
+  let helpers = ref [] and helper_externs = ref [] and visited = ref [] in
+  let rec helper name =
+    if not (List.mem name !visited) then begin
+      visited := name :: !visited;
+      let tu, d, kernel_refs, externs, callees, _ = info name in
+      List.iter helper callees;
+      List.iter (fun r ->
+          let x = use r in
+          x.x_users <- add_user x.x_users name)
+        kernel_refs;
+      List.iter (fun r ->
+          if not (List.memq r !helper_externs) then helper_externs := r :: !helper_externs)
+        externs;
+      helpers := (tu, d) :: !helpers
+    end
+  in
+  List.iter (fun name ->
+      let _, _, _, _, _, uses_kernel = info name in
+      if uses_kernel then helper name)
+    (List.rev !helper_copies);
   let exported = Hashtbl.create 97 in
   Hashtbl.iter (fun name x ->
       if Hashtbl.mem nodes (Ext name) then Hashtbl.replace exported name x)
@@ -314,7 +396,8 @@ let analyze ?(entries = []) (tus : tu list) =
     end
   in
   List.iter (fun e -> visit (Ext e)) entries;
-  { tus; nodes; outside_defs; accessed; entries; reachable; prims; exported }
+  { tus; nodes; outside_defs; accessed; entries; reachable; prims; exported;
+    helpers = List.rev !helpers; helper_externs = List.rev !helper_externs }
 
 let sorted_prims t =
   Hashtbl.fold (fun name p acc -> (name, p) :: acc) t.prims []
@@ -460,19 +543,27 @@ let print_unit names oc t tu =
 (* Headers *)
 
 (* An item of a header: declarations printed for a unit, after the types
-   they need *)
+   they need; definitions are printed after all declarations *)
 type item = {
   it_tu: tu;
   it_types: ty list;
   it_lines: unit -> string list;
+  it_def: bool;
 }
+
+let decl_item tu types lines = { it_tu = tu; it_types = types; it_lines = lines; it_def = false }
 
 (* Print a header: the declarations of the types the items need, then the
    items. A struct or union is defined if the kernel uses it by value or
-   accesses its members, otherwise it is only declared. *)
-let header ~config ~guard ~title oc t (items : item list) =
+   accesses its members, otherwise it is only declared. The headers of
+   [includes] are included first, and the types they define are not
+   declared again: [provided] holds their keys, "typedef NAME", "struct
+   TAG"... *)
+let header ?(includes = []) ?(provided = Hashtbl.create 1) ~config ~guard ~title oc t
+    (items : item list) =
   let pr fmt = Printf.fprintf oc fmt in
   let fwd = Buffer.create 256 and body = Buffer.create 4096 and decls = Buffer.create 4096 in
+  let defs = Buffer.create 4096 in
   let emitted_fwd = Hashtbl.create 97 and emitted = Hashtbl.create 97 in
   let add buf lines = List.iter (fun l -> Buffer.add_string buf l; Buffer.add_char buf '\n') lines in
   List.iter (fun tu ->
@@ -489,6 +580,7 @@ let header ~config ~guard ~title oc t (items : item list) =
         let need_fwd = Hashtbl.create 97 in
         let rec need ~complete ty =
           match ty.alias with
+          | Some (n, _) when Hashtbl.mem provided ("typedef " ^ n) -> ()
           | Some (n, _) when Hashtbl.mem typedefs n ->
             if not (Hashtbl.mem need_typedef (n, complete)) then begin
               Hashtbl.add need_typedef (n, complete) ();
@@ -501,6 +593,8 @@ let header ~config ~guard ~title oc t (items : item list) =
             | Func f ->
               need ~complete:true f.ret;
               List.iter (fun p -> need ~complete:true p.pty) f.params
+            | Compound c when Hashtbl.mem provided (Typing.Cprint.compound_name c) -> ()
+            | Enum e when Hashtbl.mem provided (Typing.Cprint.enum_name e) -> ()
             | Compound c when complete || Hashtbl.mem t.accessed c.c_id ->
               if not (Hashtbl.mem need_tag c.c_id) then begin
                 Hashtbl.add need_tag c.c_id ();
@@ -537,13 +631,19 @@ let header ~config ~guard ~title oc t (items : item list) =
               add body (Typing.Cprint.decl_lines 0 d)
             | _ -> ())
           tu.program;
-        List.iter (fun it -> add decls (it.it_lines ())) items)
+        List.iter (fun it -> add (if it.it_def then defs else decls) (it.it_lines ())) items)
     t.tus;
   pr "/* %s, generated by commode */\n\n" title;
   pr "#ifndef %s\n#define %s\n\n" guard guard;
+  if includes <> [] then begin
+    List.iter (pr "#include \"%s\"\n") includes;
+    pr "\n"
+  end;
   if Buffer.length fwd > 0 then pr "%s\n" (Buffer.contents fwd);
   if Buffer.length body > 0 then pr "%s\n" (Buffer.contents body);
-  pr "%s#endif\n" (Buffer.contents decls)
+  pr "%s" (Buffer.contents decls);
+  if Buffer.length defs > 0 then pr "\n%s" (Buffer.contents defs);
+  pr "#endif\n"
 
 let users_comment name users =
   let users = String.concat ", " (List.rev users) in
@@ -564,7 +664,7 @@ let prims_header names ~guard oc t =
         in
         users_comment name p.p_users :: Typing.Cprint.decl_lines 0 decl
       in
-      { it_tu = p.p_tu; it_types = [p.p_var.v_ty]; it_lines = lines })
+      decl_item p.p_tu [p.p_var.v_ty] lines)
       (sorted_prims t) in
   header ~config ~guard ~title:"Primitives of the kernel" oc t items
 
@@ -579,7 +679,27 @@ let rec deep_const t =
 
 (* The interface of the kernel: its entry points, variables being deeply
    const, and the setters of the variables written outside *)
-let interface_header names ~guard oc t =
+let interface_header ?(includes = []) names ~guard oc t =
+  (* the types of the included headers, which must not declare the
+     variables of the kernel, declared const here *)
+  let provided = Hashtbl.create 97 in
+  List.iter (fun (path, program) ->
+      Typing.Cprint.prepare program;
+      List.iter (function
+          | D_typedef {name; _} -> Hashtbl.replace provided ("typedef " ^ name) ()
+          | D_tag {desc = Compound ({c_tag = Some _; _} as c); _}
+          | D_tag_decl {desc = Compound ({c_tag = Some _; _} as c); _} ->
+            Hashtbl.replace provided (Typing.Cprint.compound_name c) ()
+          | D_tag {desc = Enum ({e_tag = Some _; _} as e); _} ->
+            Hashtbl.replace provided (Typing.Cprint.enum_name e) ()
+          | D_var {var; _} when not (Ty.is_function var.v_ty) && List.mem var.v_name t.entries ->
+            failwith (Printf.sprintf
+                        "%s declares '%s', a variable of the kernel: the interface declares it const"
+                        path var.v_name)
+          | _ -> ())
+        program)
+    includes;
+  let includes = List.map (fun (path, _) -> Filename.basename path) includes in
   let setters = written t in
   let items = List.concat_map (fun e ->
       let n = entry_node t e in
@@ -589,22 +709,46 @@ let interface_header names ~guard oc t =
       let entry =
         if is_variable n then
           let ty = deep_const v.v_ty in
-          { it_tu = n.n_tu; it_types = [ty];
-            it_lines = fun () ->
+          decl_item n.n_tu [ty] (fun () ->
               Typing.Cprint.decl_lines 0
-                (D_var {var = v; storage = Extern; spec; ty; init = None}) }
+                (D_var {var = v; storage = Extern; spec; ty; init = None}))
         else
-          { it_tu = n.n_tu; it_types = [v.v_ty];
-            it_lines = fun () -> Typing.Cprint.decl_lines 0 (extern_decl ~spec v) }
+          decl_item n.n_tu [v.v_ty] (fun () ->
+              Typing.Cprint.decl_lines 0 (extern_decl ~spec v))
       in
       if List.mem e setters && settable n then
         let var, _ = setter names n in
-        [entry; { it_tu = n.n_tu; it_types = [var.v_ty];
-                  it_lines = fun () -> Typing.Cprint.decl_lines 0 (extern_decl var) }]
+        [entry; decl_item n.n_tu [var.v_ty] (fun () ->
+             Typing.Cprint.decl_lines 0 (extern_decl var))]
       else [entry])
       t.entries in
-  header ~config:Typing.Cprint.default_config ~guard ~title:"Interface of the kernel"
-    oc t items
+  let externs = List.filter_map (fun v ->
+      List.find_opt (fun tu ->
+          tu.kernel && List.exists (function
+              | D_var {var; _} | D_func {var; _} -> var == v
+              | _ -> false) tu.program) t.tus
+      |> Option.map (fun tu ->
+          let spec = { (spec_of tu.program v) with inline = false; alignas = None } in
+          decl_item tu [v.v_ty] (fun () -> Typing.Cprint.decl_lines 0 (extern_decl ~spec v))))
+      t.helper_externs in
+  let helpers = List.map (fun (tu, d) ->
+      (* enumerations are not part of the interface: their constants are
+         printed as integers *)
+      let types = ref [] in
+      let d = Typing.Rewrite.decl (fun e ->
+          types := e.ty :: !types;
+          match e.e with
+          | Enum_const (_, n) -> { e with e = Const_int n }
+          | _ -> e) d in
+      let types = match d with
+        | D_func {ty; params; _} -> ty :: List.map (fun p -> p.v_ty) params @ !types
+        | _ -> !types in
+      { it_tu = tu; it_types = types; it_lines = (fun () -> Typing.Cprint.decl_lines 0 d);
+        it_def = true })
+      t.helpers in
+  let items = items @ externs @ helpers in
+  header ~includes ~provided ~config:Typing.Cprint.default_config ~guard
+    ~title:"Interface of the kernel" oc t items
 
 (* Default primitives *)
 
@@ -721,6 +865,8 @@ let report names oc t =
       in
       pr "  %s %s%s%s\n" (if is_variable n then "variable" else "function") e access users)
     t.entries;
+  pr "\nHelpers, defined in the interface (%d):\n" (List.length t.helpers);
+  List.iter (fun (_, d) -> pr "  %s\n" (defined_var d).v_name) t.helpers;
   let prims = sorted_prims t in
   let funs, data = List.partition (fun (_, p) -> is_function_prim p) prims in
   let origin name = match Hashtbl.find_opt t.outside_defs name with

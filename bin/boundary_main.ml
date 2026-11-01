@@ -17,6 +17,7 @@ let report = ref None
 let header = ref None
 let defaults = ref None
 let interface = ref None
+let interface_includes = ref []
 let out_dir = ref None
 
 let opts = Arg.align ([
@@ -34,6 +35,8 @@ let opts = Arg.align ([
     "FILE Write the default primitives, in C (needs -header)";
     "-interface", Arg.String (fun f -> interface := Some f),
     "FILE Write the interface of the kernel, for the outside";
+    "-interface-include", Arg.String (fun f -> interface_includes := f :: !interface_includes),
+    "HEADER Include HEADER in the interface instead of declaring its types";
     "-out-dir", Arg.String (fun d -> out_dir := Some d),
     "DIR Write the kernel units, using the primitives";
   ] @ Cli.options)
@@ -72,7 +75,9 @@ let () =
       let header = Filename.basename (Option.get !header) in
       with_out f (fun oc -> Boundary.defaults names ~header oc t)) !defaults;
   Option.iter (fun f ->
-      with_out f (fun oc -> Boundary.interface_header names ~guard:(guard f) oc t)) !interface;
+      let includes = List.rev_map (fun h -> h, elaborate h) !interface_includes in
+      with_out f (fun oc ->
+          Boundary.interface_header ~includes names ~guard:(guard f) oc t)) !interface;
   Option.iter (fun dir ->
       if not (Sys.file_exists dir) then Sys.mkdir dir 0o755;
       List.iter (fun (tu : Boundary.tu) ->
