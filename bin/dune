@@ -8,7 +8,13 @@
  (name typer)
  (public_name typer)
  (modules typer)
- (libraries c11parser typing frontend pp target))
+ (libraries typing cli))
+
+(executable
+ (name commode)
+ (public_name commode)
+ (modules commode)
+ (libraries typing cli))
 
 (executable
  (name preprocess)

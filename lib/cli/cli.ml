@@ -1,0 +1,86 @@
+(* Command-line options shared by the tools that elaborate a C file *)
+
+let input = ref None
+let target = ref Target.default
+let quote_dirs = ref []
+let include_dirs = ref []
+let system_dirs = ref []
+let defines = ref []
+
+let set_target name =
+  match Target.find name with
+  | Some t -> target := t
+  | None -> raise (Arg.Bad (Printf.sprintf "unknown target %S" name))
+
+let list_targets () =
+  List.iter (fun (t : Target.t) ->
+      Printf.printf "%-16s %s\n" t.name t.description)
+    Target.all;
+  exit 0
+
+let define d =
+  match String.index_opt d '=' with
+  | Some i ->
+    defines := (String.sub d 0 i, Some (String.sub d (i + 1) (String.length d - i - 1)))
+               :: !defines
+  | None -> defines := (d, Some "1") :: !defines
+
+(* The system include directories of a C compiler, as reported by
+   [cc -xc -E -v /dev/null] *)
+let compiler_system_dirs cc =
+  let cmd = Printf.sprintf "%s -xc -E -v /dev/null 2>&1 >/dev/null" cc in
+  let ic = Unix.open_process_in cmd in
+  let lines = In_channel.input_lines ic in
+  ignore (Unix.close_process_in ic);
+  let rec skip = function
+    | [] -> []
+    | l :: rest when String.starts_with ~prefix:"#include <...>" l -> take rest
+    | _ :: rest -> skip rest
+  and take = function
+    | [] -> []
+    | l :: _ when String.starts_with ~prefix:"End of search list" l -> []
+    | l :: rest -> String.trim l :: take rest
+  in
+  match skip lines with
+  | [] -> raise (Arg.Bad (Printf.sprintf "no system include directories found with %S" cc))
+  | dirs -> dirs
+
+let options = [
+  "-target", Arg.Symbol (List.map (fun (t : Target.t) -> t.name) Target.all,
+                         set_target),
+  " Target platform (default: " ^ Target.default.name ^ ")";
+  "-list-targets", Arg.Unit list_targets, " List the supported targets";
+  "-I", Arg.String (fun d -> include_dirs := d :: !include_dirs), "DIR Add include directory";
+  "-iquote", Arg.String (fun d -> quote_dirs := d :: !quote_dirs),
+  "DIR Add directory for #include \"...\"";
+  "-isystem", Arg.String (fun d -> system_dirs := d :: !system_dirs),
+  "DIR Add system include directory";
+  "-cc-system-dirs", Arg.String (fun cc ->
+      system_dirs := List.rev_append (compiler_system_dirs cc) !system_dirs),
+  "CC Add the system include directories of the C compiler CC";
+  "-D", Arg.String define, "NAME[=VALUE] Define a macro";
+  "-U", Arg.String (fun d -> defines := (d, None) :: !defines), "NAME Undefine a macro";
+  "-atomic-permissive-syntax", Arg.Clear C11parser.Options.atomic_strict_syntax,
+  " An opening parenthesis after an _Atomic type qualifier is not a syntax error.";
+]
+
+let anonymous f =
+  if !input <> None then raise (Arg.Bad "only one input file is supported");
+  input := Some f
+
+(* Preprocess, parse and elaborate the input file. Exits on preprocessing
+   errors; returns the program and whether it was elaborated without
+   errors. *)
+let elaborate () =
+  let path = Option.value !input ~default:"<stdin>" in
+  let options = { Pp.Expand.default_options with
+                  quote_dirs = List.rev !quote_dirs; include_dirs = List.rev !include_dirs;
+                  system_dirs = List.rev !system_dirs; defines = List.rev !defines;
+                  target = !target } in
+  let session = Pp.Expand.create options in
+  if !input = None then Pp.Expand.set_file session path (In_channel.input_all stdin);
+  let pp = Pp.Expand.preprocess session path in
+  if Frontend.report_diagnostics session pp then exit 1;
+  let ast = Frontend.parse ~typedef_names:Typing.Elab.builtin_typedef_names
+      (Frontend.tokens session pp) in
+  Typing.Elab.translation_unit ~target:!target ast

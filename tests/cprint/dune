@@ -1,0 +1,2 @@
+(cram
+ (deps %{bin:commode} (glob_files *.c) (glob_files ../parser/*.c) (glob_files ../typer/*.c)))

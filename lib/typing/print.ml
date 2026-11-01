@@ -353,17 +353,17 @@ and tag_lines n t =
   | _ -> assert false
 
 and decl_lines n = function
-  | D_var {var; storage; ty; init = None} ->
+  | D_var {var; storage; ty; init = None; _} ->
     [indent n (var_decl ~storage_class:storage ~ty var ^ ";")]
-  | D_var {var; storage; ty; init = Some i} ->
+  | D_var {var; storage; ty; init = Some i; _} ->
     [indent n (var_decl ~storage_class:storage ~ty var ^ " = " ^ init i ^ ";")]
-  | D_typedef (name, t) ->
+  | D_typedef {name; ty = t; _} ->
     [indent n ("typedef " ^ ty_decl ~name {t with alias = None} ^ ";")]
   | D_tag t -> tag_lines n t
   | D_tag_decl t -> [indent n (ty t ^ ";")]
   | D_static_assert -> []
   | D_asm ss -> [indent n ("__asm__(" ^ String.concat " " ss ^ ");")]
-  | D_func (v, _, body) ->
+  | D_func {var = v; body; _} ->
     indent n (var_decl ~storage_class:v.v_storage v) :: stmt_lines n body
 
 and stmt_lines n s =

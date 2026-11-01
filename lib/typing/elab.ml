@@ -64,7 +64,7 @@ type specs = {
   base: ty;
   storage: storage option;
   align: int option;
-  thread_local: bool;
+  spec: decl_spec;
 }
 
 let new_scope () = { ordinary = Hashtbl.create 7; tags = Hashtbl.create 7 }
@@ -220,8 +220,43 @@ let rec find_member name members =
       | _ -> None)
     members
 
+(* GNU attributes are kept as written *)
+let doc_to_string d =
+  let b = Buffer.create 32 in
+  PPrint.ToBuffer.pretty 1.0 max_int b d;
+  Buffer.contents b
+
+let attributes (a : P.expression Ast.Defs.attribute_specifier) =
+  match a with
+  | `Gnu_Attribute ls -> List.map (fun a -> doc_to_string (Ast.Pprinter.attribute a)) ls
+  | `Gnu_Extension | `Gnu_Asm _ -> []
+
+let asm_label (a : P.expression Ast.Defs.attribute_specifier) =
+  match a with
+  | `Gnu_Asm es ->
+    Some (List.map (fun (e : P.expression) ->
+        doc_to_string (Ast.Pprinter.assignment_expression e.t)) es)
+  | `Gnu_Attribute _ | `Gnu_Extension -> None
+
+let attribute_specifiers (attrs : P.attribute_specifiers) =
+  List.concat_map (fun (a : _ Ast.Defs.node) -> attributes a.t) attrs
+
+(* Attributes and asm label following a declarator *)
+let rec declarator_attributes (d : P.declarator) =
+  match d with
+  | Declarator_identifier _ -> [], None
+  | Declarator_pointer (_, d) | Declarator_array (d, _)
+  | Declarator_function (d, _) | Declarator_other (d, _) ->
+    declarator_attributes d
+  | Declarator_attributes (d, attrs) ->
+    let inner, label = declarator_attributes d in
+    let label = List.fold_left (fun label (a : _ Ast.Defs.node) ->
+        match asm_label a.t with Some l -> Some l | None -> label) label attrs in
+    inner @ attribute_specifiers attrs, label
+
 (* Struct and union layout. Offsets are tracked in bits. *)
-let layout kind (fields : (string option * ty * int option * int option * range) list) =
+let layout kind
+    (fields : (string option * ty * int option * int option * attribute list * range) list) =
   let target = !Target.current in
   let align = ref 1 in
   let members = ref [] in
@@ -232,11 +267,12 @@ let layout kind (fields : (string option * ty * int option * int option * range)
      width bit-field *)
   let ms_unit = ref None in
   let nfields = List.length fields in
-  let add_member name ty offset bitfield =
-    members := { m_name = name; m_ty = ty; m_offset = offset; m_bitfield = bitfield }
-               :: !members
-  in
-  List.iteri (fun i (name, ty, width, alignas, floc) ->
+  List.iteri (fun i (name, ty, width, alignas, attrs, floc) ->
+      let add_member name ty offset bitfield =
+        members := { m_name = name; m_ty = ty; m_offset = offset; m_bitfield = bitfield;
+                     m_align = alignas; m_attrs = attrs }
+                   :: !members
+      in
       let is_last = i = nfields - 1 in
       let start = if kind = Union then 0 else !offset_bits in
       begin match width with
@@ -1373,12 +1409,12 @@ and struct_specifier (s : P.struct_specifier) =
       | Some _ -> error id.p "'%s' defined as wrong kind of tag" id.t
       | None -> declare_compound kind id
     end
-  | Struct_def (k, _, name, body) ->
+  | Struct_def (k, attrs, name, body) ->
     let kind = kind k in
     let t = match name with
       | None ->
         Ty.mk (Compound { c_kind = kind; c_tag = None; c_id = fresh_id ();
-                          c_layout = None })
+                          c_layout = None; c_attrs = [] })
       | Some id ->
         match Hashtbl.find_opt (current_scope ()).tags id.t with
         | Some ({desc = Compound c; _} as t) when c.c_kind = kind ->
@@ -1390,7 +1426,7 @@ and struct_specifier (s : P.struct_specifier) =
     in
     let c = match t.desc with Compound c -> c | _ -> assert false in
     let fields = List.concat_map struct_declaration body in
-    let named = List.filter_map (fun (n, _, _, _, _) -> n) fields in
+    let named = List.filter_map (fun (n, _, _, _, _, _) -> n) fields in
     let rec check_dups = function
       | [] -> ()
       | n :: rest ->
@@ -1398,13 +1434,14 @@ and struct_specifier (s : P.struct_specifier) =
         check_dups rest
     in
     check_dups named;
+    c.c_attrs <- attribute_specifiers attrs;
     c.c_layout <- Some (layout kind fields);
     pending_tags := D_tag t :: !pending_tags;
     t
 
 and declare_compound kind (id : P.identifier) =
   let t = Ty.mk (Compound { c_kind = kind; c_tag = Some id.t; c_id = fresh_id ();
-                            c_layout = None }) in
+                            c_layout = None; c_attrs = [] }) in
   Hashtbl.replace (current_scope ()).tags id.t t;
   t
 
@@ -1426,8 +1463,13 @@ and struct_declaration (d : P.struct_declaration) =
         | `Gnu_Attribute _ | `Gnu_Extension | `Gnu_Asm _ -> q, a)
         (no_quals, None) sqs
     in
+    let spec_attrs = List.concat_map (fun (sq : P.specifier_qualifier) ->
+        match sq.t with
+        | #Ast.Defs.attribute_specifier as a -> attributes a
+        | _ -> []) sqs
+    in
     let base = Ty.qualify quals (type_specifier loc ts) in
-    let field name ty width floc =
+    let field ?(attrs=[]) name ty width floc =
       if Ty.is_function ty then error floc "field declared as a function";
       begin match ty.desc with
         | Array (_, None) -> ()
@@ -1437,7 +1479,7 @@ and struct_declaration (d : P.struct_declaration) =
       end;
       if Ty.is_variably_modified ty then
         error floc "field has variably modified type";
-      (name, ty, width, alignas, floc)
+      (name, ty, width, alignas, spec_attrs @ attrs, floc)
     in
     match declarators with
     | [] ->
@@ -1449,11 +1491,13 @@ and struct_declaration (d : P.struct_declaration) =
       List.map (function
           | P.Field_declarator d ->
             let id, ty, _ = declarator base d in
-            field (Some id.t) ty None id.p
+            field ~attrs:(fst (declarator_attributes d)) (Some id.t) ty None id.p
           | P.Field_width (d, width) ->
-            let name, ty, floc = match d with
-              | Some d -> let id, ty, _ = declarator base d in Some id.t, ty, id.p
-              | None -> None, base, width.p
+            let name, ty, floc, attrs = match d with
+              | Some d ->
+                let id, ty, _ = declarator base d in
+                Some id.t, ty, id.p, fst (declarator_attributes d)
+              | None -> None, base, width.p, []
             in
             if not (Ty.is_integer ty) then
               error floc "bit-field has invalid type %s" (show_ty ty);
@@ -1461,7 +1505,7 @@ and struct_declaration (d : P.struct_declaration) =
             if w < 0L then error width.p "negative width in bit-field";
             if w = 0L && name <> None then
               error width.p "zero width for bit-field '%s'" (Option.get name);
-            field name ty (Some (Int64.to_int w)) floc)
+            field ~attrs name ty (Some (Int64.to_int w)) floc)
         declarators
 
 and enum_specifier (e : P.enum_specifier) =
@@ -1658,7 +1702,7 @@ and abstract_declarator base (d : P.abstract_declarator) =
 and declaration_specifiers loc (specs : P.declaration_specifiers) =
   let ts = specs.sp_type and ds = P.specifier_list specs in
   let storage = ref None and quals = ref no_quals and align = ref None in
-  let thread_local = ref false in
+  let thread_local = ref false and inline = ref false and noreturn = ref false in
   List.iter (fun (d : P.declaration_specifier) ->
       match d.t with
       | #Ast.Defs.type_qualifier as q -> quals := union_quals !quals (qualifier_of q)
@@ -1674,13 +1718,29 @@ and declaration_specifiers loc (specs : P.declaration_specifiers) =
             if !storage <> None then
               error d.p "multiple storage classes in declaration specifiers";
             storage := Some s) s
-      | `inline | `_Noreturn -> ()
+      | `inline -> inline := true
+      | `_Noreturn -> noreturn := true
       | (`Align_as_expr _ | `Align_as_type _) as al ->
         align := Some (max (Option.value !align ~default:0) (alignment d.p al))
       | `Gnu_Attribute _ | `Gnu_Extension | `Gnu_Asm _ -> ())
     ds;
   let base = Ty.qualify !quals (type_specifier loc ts) in
-  { base; storage = !storage; align = !align; thread_local = !thread_local }
+  (* attributes right after a struct or union definition apply to its type *)
+  let attrs_of l = List.concat_map (fun (d : P.declaration_specifier) ->
+      match d.t with
+      | #Ast.Defs.attribute_specifier as a -> attributes a
+      | _ -> []) l
+  in
+  let decl_attrs = match ts, base.desc with
+    | Ts_unique {t = Tsu_struct {t = Struct_def _; _}; _}, Compound c ->
+      c.c_attrs <- c.c_attrs @ attrs_of specs.sp_after;
+      attrs_of specs.sp_before
+    | _ -> attrs_of specs.sp_before @ attrs_of specs.sp_after
+  in
+  let spec = { no_spec with inline = !inline; noreturn = !noreturn;
+                            thread_local = !thread_local; alignas = !align;
+                            attrs = decl_attrs } in
+  { base; storage = !storage; align = !align; spec }
 
 and static_assert (Static_assert (e, msg) : P.static_assert) =
   let v = const_int e.p "static assertion" (rvalue e) in
@@ -1707,7 +1767,7 @@ and declaration (d : P.declaration) : decl list =
           error id.p "typedef '%s' has variably modified type at file scope" id.t;
         let alias = { ty with alias = Some (id.t, ty.quals) } in
         declare_ordinary id.p id.t (O_typedef alias);
-        D_typedef (id.t, ty))
+        D_typedef {name = id.t; ty; attrs = s.spec.attrs @ fst (declarator_attributes dcl)})
       items
   | Declaration_var (specs, []) ->
     (* struct S; declares a new incomplete type in the current scope *)
@@ -1734,8 +1794,12 @@ and declaration (d : P.declaration) : decl list =
         let dcl, init = item.t in
         let id, ty, _ = declarator s.base dcl in
         check_restrict id.p ty;
-        variable_declaration s id ty init)
+        variable_declaration (declarator_spec s dcl) id ty init)
       items
+
+and declarator_spec s dcl =
+  let decl_attrs, asm_label = declarator_attributes dcl in
+  { s with spec = { s.spec with decl_attrs; asm_label } }
 
 and variable_declaration s (id : P.identifier) ty init =
   let loc = id.p in
@@ -1749,7 +1813,8 @@ and variable_declaration s (id : P.identifier) ty init =
     end;
     let storage = Option.value s.storage ~default:Auto in
     let v = declare_linked loc id.t ty storage in
-    D_var {var = v; storage; ty = v.v_ty; init = None}
+    D_var {var = v; storage = Option.value s.storage ~default:Auto; spec = s.spec;
+           ty; init = None}
   end else begin
     if Ty.is_void ty then error loc "variable '%s' declared void" id.t;
     let linked = file || s.storage = Some Extern in
@@ -1787,7 +1852,7 @@ and variable_declaration s (id : P.identifier) ty init =
           error loc "storage size of '%s' isn't known" id.t;
         Some init
     in
-    D_var {var = v; storage = Option.value s.storage ~default:Auto;
+    D_var {var = v; storage = Option.value s.storage ~default:Auto; spec = s.spec;
            ty = (match init with Some _ -> v.v_ty | None -> declared); init}
   end
 
@@ -1857,23 +1922,28 @@ and condition (e : P.expression) =
   check_scalar e.p "condition" c;
   c
 
+(* Selection and iteration statements are blocks (C11 6.8.4p3, 6.8.5p5):
+   the tags they define, in their controlling expressions for instance, are
+   kept in a block around them. *)
 and statement (s : P.statement) : stmt =
   match s.t with
   | Statement_if _ | Statement_switch _ | Statement_while _
-  | Statement_do_while _ | Statement_for _ ->
-    with_scope (fun () -> statement_ s)
+  | Statement_do_while _ | Statement_for _ | Statement_for_decl _ ->
+    with_scope @@ fun () ->
+    let saved = !pending_tags in
+    pending_tags := [];
+    let result = statement_ s in
+    let tags = take_pending_tags () in
+    pending_tags := saved;
+    begin match tags with
+      | [] -> result
+      | tags -> S_block [S_decl tags; result]
+    end
   | _ -> statement_ s
 
-(* The body of a labeled statement is not a block *)
-and labeled_body s =
-  let saved = !pending_tags in
-  pending_tags := [];
-  let result = statement s in
-  let tags = take_pending_tags () in
-  pending_tags := saved;
-  match tags with
-  | [] -> result
-  | tags -> S_block [S_decl tags; result]
+(* The body of a labeled statement is not a block: the tags it defines are
+   declared in the enclosing block *)
+and labeled_body s = statement s
 
 and statement_ (s : P.statement) : stmt =
   let loc = s.p in
@@ -2045,7 +2115,7 @@ and loop_body body =
   sub_statement body
 
 and function_definition loc (P.Function_definition (specs, dcl, _, body)) =
-  let s = declaration_specifiers loc specs in
+  let s = declarator_spec (declaration_specifiers loc specs) dcl in
   let id, ty, vars = declarator s.base dcl in
   let fty, vars, scope = match ty.desc, vars with
     | Func f, Some (vars, scope) -> f, vars, scope
@@ -2081,7 +2151,8 @@ and function_definition loc (P.Function_definition (specs, dcl, _, body)) =
       if not (Hashtbl.mem fn.fn_labels label) then
         report_error loc (Printf.sprintf "label '%s' used but not defined" label))
     (List.rev fn.fn_gotos);
-  D_func (v, vars, body)
+  D_func {var = v; storage = Option.value s.storage ~default:Auto; spec = s.spec;
+          ty; params = vars; body}
 
 (* Builtin declarations *)
 
@@ -2101,11 +2172,11 @@ let builtins () =
   in
   let builtin_struct tag members =
     let t = Ty.mk (Compound { c_kind = Struct; c_tag = Some tag; c_id = fresh_id ();
-                              c_layout = None }) in
+                              c_layout = None; c_attrs = [] }) in
     begin match t.desc with
       | Compound c ->
         c.c_layout <- Some (layout Struct (List.map (fun (n, t) ->
-            Some n, t, None, None, dummy_range) members))
+            Some n, t, None, None, [], dummy_range) members))
       | _ -> assert false
     end;
     t

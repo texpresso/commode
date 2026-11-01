@@ -1,0 +1,53 @@
+#!/bin/sh
+# A C compiler driver that passes C sources through commode before
+# compiling them, to check that commode's output is equivalent to its input:
+#
+#   make CC=commode-cc ...
+#
+# Preprocessor options (-I, -iquote, -isystem, -D, -U) are given to commode,
+# the other options to the compiler, $COMMODE_REAL_CC (default: gcc). The
+# system include directories of that compiler are given to commode.
+# $COMMODE_FLAGS adds options to commode (e.g. -explicit-casts) and
+# $COMMODE_KEEP is a directory where the transformed sources are kept.
+
+set -e
+
+cc=${COMMODE_REAL_CC:-gcc}
+commode=${COMMODE:-commode}
+
+pp_args=
+cc_args=
+sources=
+
+add_pp() { pp_args="$pp_args '$1'"; }
+add_cc() { cc_args="$cc_args '$1'"; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -I|-iquote|-isystem|-D|-U)
+      add_pp "$1"; add_pp "$2"; shift 2; continue ;;
+    -I*) add_pp -I; add_pp "${1#-I}" ;;
+    -D*) add_pp -D; add_pp "${1#-D}" ;;
+    -U*) add_pp -U; add_pp "${1#-U}" ;;
+    -o|-MF|-MT|-MQ|-x) add_cc "$1"; add_cc "$2"; shift 2; continue ;;
+    *.c) sources="$sources $1" ;;
+    *) add_cc "$1" ;;
+  esac
+  shift
+done
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+out=
+for src in $sources; do
+  base=$(basename "$src" .c)
+  dst="$tmp/$base.commode.c"
+  eval "\"$commode\" $COMMODE_FLAGS -cc-system-dirs \"$cc\" $pp_args \"$src\" -o \"$dst\""
+  if [ -n "$COMMODE_KEEP" ]; then
+    mkdir -p "$COMMODE_KEEP"; cp "$dst" "$COMMODE_KEEP/$base.c"
+  fi
+  out="$out '$dst'"
+done
+
+eval "\"$cc\" -std=gnu11 $cc_args $out"

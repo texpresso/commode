@@ -27,6 +27,11 @@ type struct_or_union =
   | Struct
   | Union
 
+(* A GNU attribute as written between the parentheses of
+   __attribute__((...)), e.g. "format(printf, 1, 2)". The arguments are not
+   elaborated. *)
+type attribute = string
+
 type quals = {
   const: bool;
   volatile: bool;
@@ -81,6 +86,8 @@ and compound = {
   c_tag: string option;
   c_id: int;
   mutable c_layout: layout option;
+  (* GNU attributes of the definition *)
+  mutable c_attrs: attribute list;
 }
 
 and layout = {
@@ -94,6 +101,9 @@ and member = {
   m_ty: ty;
   m_offset: int;
   m_bitfield: bitfield option;
+  (* _Alignas as written *)
+  m_align: int option;
+  m_attrs: attribute list;
 }
 
 and bitfield = {
@@ -171,11 +181,27 @@ and var = {
   mutable v_defined: bool;
 }
 
+(* Specifiers of a declaration that do not contribute to its type *)
+and decl_spec = {
+  inline: bool;
+  noreturn: bool;
+  thread_local: bool;
+  (* _Alignas as written *)
+  alignas: int option;
+  (* attributes in the declaration specifiers *)
+  attrs: attribute list;
+  (* attributes following the declarator *)
+  decl_attrs: attribute list;
+  (* GNU asm label, string literals as written *)
+  asm_label: string list option;
+}
+
 and decl =
   (* the storage class and type as written in this declaration *)
-  | D_var of { var: var; storage: storage; ty: ty; init: init option }
-  | D_func of var * var list * stmt
-  | D_typedef of string * ty
+  | D_var of { var: var; storage: storage; spec: decl_spec; ty: ty; init: init option }
+  | D_func of { var: var; storage: storage; spec: decl_spec; ty: ty;
+                params: var list; body: stmt }
+  | D_typedef of { name: string; ty: ty; attrs: attribute list }
   (* definition of a struct, union or enum *)
   | D_tag of ty
   (* forward declaration of a struct or union *)
@@ -224,6 +250,9 @@ and asm_operand = {
 type program = decl list
 
 let no_quals = { const = false; volatile = false; restrict = false; atomic = false }
+
+let no_spec = { inline = false; noreturn = false; thread_local = false;
+                alignas = None; attrs = []; decl_attrs = []; asm_label = None }
 
 let union_quals q1 q2 = {
   const = q1.const || q2.const;
