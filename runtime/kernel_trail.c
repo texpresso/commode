@@ -18,6 +18,7 @@
 #include <limits.h>
 #include <malloc.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <setjmp.h>
 #include <stdarg.h>
 #include <stdatomic.h>
@@ -95,6 +96,10 @@ static uint32_t *granules;
    of the transformed kernel checks them inline (kernel_trail_log) */
 char *kernel_trail_arena;
 uint32_t *kernel_trail_shadow;
+/* The span of the main C stack, where no region lies: the fast path skips
+   the stores there, as to the out-parameters of the kernel's functions */
+char *kernel_trail_stack_lo;
+size_t kernel_trail_stack_size;
 
 static int in_arena(const void *p)
 {
@@ -274,7 +279,8 @@ static size_t block(void *p)
 /* DEFER: a call to a primitive, made when no checkpoint is live */
 /* ARENA_FREE, REUSE: a block of the arena put on, or taken from, the free
    list of its class [len]; REUSE keeps its previous serial in [old] */
-enum kind { WORD, ALLOC, FREE, GIVEN, DEFER, ARENA_FREE, REUSE };
+/* RANGE: the old contents of several words, at offset [old] of the spill */
+enum kind { WORD, RANGE, ALLOC, FREE, GIVEN, DEFER, ARENA_FREE, REUSE };
 
 struct entry {
   void *addr;
@@ -285,6 +291,9 @@ struct entry {
 
 static struct entry *trail;
 static size_t length, capacity, logged;
+/* the old contents of the RANGE entries, in the order of the trail */
+static char *spill;
+static size_t spill_len, spill_cap;
 static size_t *marks, depth, marks_cap;
 /* whether the kernel was suspended, at each checkpoint */
 static int *marks_suspended;
@@ -326,6 +335,18 @@ static void push(enum kind kind, void *addr, uint32_t len)
   if (kind == WORD) memcpy(&e->old, addr, len);
 }
 
+static void push_range(void *addr, uint32_t len)
+{
+  if (spill_len + len > spill_cap) {
+    while (spill_len + len > spill_cap) spill_cap = spill_cap ? 2 * spill_cap : 1 << 16;
+    spill = xrealloc(spill, spill_cap);
+  }
+  push(RANGE, addr, len);
+  trail[length - 1].old = spill_len;
+  memcpy(spill + spill_len, addr, len);
+  spill_len += len;
+}
+
 /* The deferred calls, by index in DEFER entries */
 static struct deferred { kernel_trail_thunk f; unsigned long a[4]; } *deferreds;
 static size_t deferred_count, deferred_cap;
@@ -339,15 +360,21 @@ static void log_words(uintptr_t a, size_t n, uintptr_t start, uintptr_t end, uin
   }
   uintptr_t to_ = a + n < end ? a + n : end;
   if (to_ <= a) return;
-  uintptr_t base = start >> 3;
-  for (uintptr_t w = a >> 3; w <= (to_ - 1) >> 3; w++) {
-    uint32_t *stamp = &stamps[w - base];
-    if (*stamp == epoch) continue;
-    *stamp = epoch;
+  uintptr_t base = start >> 3, last = (to_ - 1) >> 3;
+  for (uintptr_t w = a >> 3; w <= last;) {
+    if (stamps[w - base] == epoch) {
+      w++;
+      continue;
+    }
+    /* a run of words not logged yet, in one entry */
+    uintptr_t r = w;
+    while (r <= last && stamps[r - base] != epoch) stamps[r++ - base] = epoch;
     uintptr_t from = w << 3 > start ? w << 3 : start;
-    uintptr_t to = (w << 3) + 8 < end ? (w << 3) + 8 : end;
-    push(WORD, (void *)from, (uint32_t)(to - from));
-    logged++;
+    uintptr_t to = r << 3 < end ? r << 3 : end;
+    if (r - w == 1) push(WORD, (void *)from, (uint32_t)(to - from));
+    else push_range((void *)from, (uint32_t)(to - from));
+    logged += r - w;
+    w = r;
   }
 }
 
@@ -549,9 +576,35 @@ static int running;
 #define CLASSES 256
 static struct { void **blocks; size_t n, cap; } free_lists[CLASSES];
 
+/* The main stack, from its mapping and its limit of growth, clipped to the
+   mappings below it */
+static void stack_span(void)
+{
+  FILE *f = fopen("/proc/self/maps", "r");
+  if (!f) return;
+  unsigned long start, end, s_start = 0, s_end = 0, below = 0;
+  char line[512];
+  while (fgets(line, sizeof line, f))
+    if (sscanf(line, "%lx-%lx", &start, &end) == 2 && strstr(line, "[stack]"))
+      s_start = start, s_end = end;
+  rewind(f);
+  while (fgets(line, sizeof line, f))
+    if (sscanf(line, "%lx-%lx", &start, &end) == 2 && end <= s_start && end > below)
+      below = end;
+  fclose(f);
+  if (!s_end) return;
+  struct rlimit rl;
+  unsigned long size = getrlimit(RLIMIT_STACK, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY
+    ? rl.rlim_cur : s_end - below;
+  unsigned long lo = s_end - size > below && s_end > size ? s_end - size : below;
+  kernel_trail_stack_lo = (char *)lo;
+  kernel_trail_stack_size = s_end - lo;
+}
+
 static void arena_map(void)
 {
   if (arena) return;
+  stack_span();
   void *m = mmap(NULL, ARENA_SIZE, PROT_READ | PROT_WRITE,
                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
   void *g = mmap(NULL, (ARENA_SIZE >> GRANULE_BITS) * sizeof *granules, PROT_READ | PROT_WRITE,
@@ -597,8 +650,10 @@ static void *pop_free(unsigned c, void *expected)
   return p;
 }
 
-/* A zeroed block of the arena for [n] bytes */
-static void *arena_alloc(size_t n)
+/* A block of the arena for [n] bytes, zeroed if [zero]; a block from the
+   top always is, as the memory above it may hold blocks undone by a
+   backtrack */
+static void *arena_alloc(size_t n, int zero)
 {
   size_t size;
   unsigned c = size_class(n, &size);
@@ -613,14 +668,14 @@ static void *arena_alloc(size_t n)
     }
     r->freed = 0;
     r->serial = serials++;
-    /* zeroed, so that the hash does not depend on the previous contents */
-    memset(kernel_trail_store(p, size), 0, size);
+    /* otherwise its contents are those it was freed with, the same in
+       the replays */
+    if (zero) memset(kernel_trail_store(p, n), 0, n);
     return p;
   }
   if ((size_t)(arena + ARENA_SIZE - arena_top) < size) fail("the arena is full");
   void *p = arena_top;
   arena_top += size;
-  /* the memory above the top may hold blocks undone by a backtrack */
   memset(p, 0, size);
   if (depth > 0) {
     add_region(p, size, 1, length);
@@ -697,6 +752,10 @@ void kernel_trail_backtrack(kernel_checkpoint_t c)
       case WORD:
         memcpy(e->addr, &e->old, e->len);
         break;
+      case RANGE:
+        memcpy(e->addr, spill + e->old, e->len);
+        spill_len = e->old;
+        break;
       case ALLOC: {
         size_t i = block(e->addr);
         if (i != SIZE_MAX) remove_region(i);
@@ -759,6 +818,7 @@ void kernel_trail_release(kernel_checkpoint_t c)
       d->f(d->a[0], d->a[1], d->a[2], d->a[3]);
     }
   length = 0;
+  spill_len = 0;
   deferred_count = 0;
   for (size_t i = 0; i < region_count; i++)
     if (regions[i].live) regions[i].born = SIZE_MAX;
@@ -955,14 +1015,14 @@ void kernel_trail_dump(FILE *out) { hash_regions(out); }
 void *kernel_trail_malloc(size_t n)
 {
   arena_map();
-  return arena_alloc(n);
+  return arena_alloc(n, 0);
 }
 
 void *kernel_trail_calloc(size_t k, size_t n)
 {
   if (n && k > SIZE_MAX / n) return NULL;
   arena_map();
-  return arena_alloc(k * n);
+  return arena_alloc(k * n, 1);
 }
 
 void kernel_trail_free(void *p)
@@ -994,7 +1054,7 @@ void *kernel_trail_realloc(void *p, size_t n)
     return p;
   void *q = kernel_trail_malloc(n);
   if (q) {
-    memcpy(q, p, old < n ? old : n);
+    memcpy(kernel_trail_store(q, old < n ? old : n), p, old < n ? old : n);
     kernel_trail_free(p);
   }
   return q;
@@ -1040,7 +1100,8 @@ char *kernel_trail_strdup(const char *s)
 {
   size_t n = strlen(s) + 1;
   char *d = kernel_trail_malloc(n);
-  if (d) memcpy(d, s, n);
+  /* a reused block is not new: logged */
+  if (d) memcpy(kernel_trail_store(d, n), s, n);
   return d;
 }
 
@@ -1049,7 +1110,7 @@ char *kernel_trail_strndup(const char *s, size_t n)
   size_t l = strnlen(s, n);
   char *d = kernel_trail_malloc(l + 1);
   if (d) {
-    memcpy(d, s, l);
+    memcpy(kernel_trail_store(d, l + 1), s, l);
     d[l] = 0;
   }
   return d;

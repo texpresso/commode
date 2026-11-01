@@ -18,15 +18,15 @@ are deferred while a checkpoint is live.
     (*(long *)kernel_trail_log_elt((void *)&pairs[i].a, 8UL, (void *)kernel_trail_array__pairs, 16UL))++;
   }
   $ grep -n 'ncells \*= 2\|last = i\|region_snapshot(\|region_transient(\|trail_stack(' out/kernel.c
-  53:extern void kernel_trail_region_snapshot(void *, unsigned long);
-  54:extern void kernel_trail_region_transient(void *, unsigned long);
-  55:extern void kernel_trail_stack(void *, void *, void *, unsigned long, unsigned long);
-  487:  last = i;
-  500:  ncells *= 2;
-  528:  kernel_trail_region_snapshot((void *)&ncells, 4UL);
-  529:  kernel_trail_region_snapshot((void *)&pool_ptr, 4UL);
-  530:  kernel_trail_region_transient((void *)&last, 4UL);
-  531:  kernel_trail_stack((void *)kernel_trail_array__pool, (void *)&pool, (void *)&pool_ptr, 4UL, 2UL);
+  60:extern void kernel_trail_region_snapshot(void *, unsigned long);
+  61:extern void kernel_trail_region_transient(void *, unsigned long);
+  62:extern void kernel_trail_stack(void *, void *, void *, unsigned long, unsigned long);
+  494:  last = i;
+  507:  ncells *= 2;
+  535:  kernel_trail_region_snapshot((void *)&ncells, 4UL);
+  536:  kernel_trail_region_snapshot((void *)&pool_ptr, 4UL);
+  537:  kernel_trail_region_transient((void *)&last, 4UL);
+  538:  kernel_trail_stack((void *)kernel_trail_array__pool, (void *)&pool, (void *)&pool_ptr, 4UL, 2UL);
   $ sed -n '/^void kernel_body_drop(/,/^}/p; /^static void kernel_trail_thunk__release(.*a0/,/^}/p' out/kernel.c
   void kernel_body_drop(int id)
   {
@@ -54,7 +54,7 @@ leaves as they are.
   $ gcc kernel.o entries.o prims.o kernel_trail.o driver.o -o run && ./run
   released object 0
   fresh blocks: sum 32, 8 entries
-  after stores: sum 191, 15 entries
+  after stores: sum 191, 13 entries
   after grow: sum 198
   backtracked: sum 32 (was 32), same state 1, last 3
   dropped 1

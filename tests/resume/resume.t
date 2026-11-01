@@ -108,28 +108,28 @@ through the caller that reaches an entry point.
   Resumable at loop:step, through job -> loop
   Copies for the other callers: loop__plain
   $ grep -n 'loop' out/kernel.c | grep -v kernel_trail_log
-  62:static unsigned int kernel_trail_stamps__loop__i[2];
-  63:static unsigned int kernel_trail_stamps__loop__n[2];
-  64:static unsigned int kernel_trail_stamps__loop__result[2];
-  65:static unsigned int kernel_trail_stamps__loop__sum[2];
-  71:static int loop__plain(int n);
-  72:static int loop__n;
-  73:static int loop__i;
-  74:static int loop__sum;
-  75:static int loop__result;
-  76:static int loop(int n)
-  94:        return loop__result;
-  97:      if (loop__i < loop__n)
-  104:    if (loop__n > 100)
-  105:      return loop__plain(loop__n - 100);
-  106:    return loop__sum;
-  109:static int loop__plain(int n)
-  121:    return loop__plain(n - 100);
-  126:  return loop__plain(n) + 1;
-  158:  kernel_trail_region_stamped((void *)&loop__i, 4UL, kernel_trail_stamps__loop__i);
-  159:  kernel_trail_region_stamped((void *)&loop__n, 4UL, kernel_trail_stamps__loop__n);
-  160:  kernel_trail_region_stamped((void *)&loop__result, 4UL, kernel_trail_stamps__loop__result);
-  161:  kernel_trail_region_stamped((void *)&loop__sum, 4UL, kernel_trail_stamps__loop__sum);
+  69:static unsigned int kernel_trail_stamps__loop__i[2];
+  70:static unsigned int kernel_trail_stamps__loop__n[2];
+  71:static unsigned int kernel_trail_stamps__loop__result[2];
+  72:static unsigned int kernel_trail_stamps__loop__sum[2];
+  78:static int loop__plain(int n);
+  79:static int loop__n;
+  80:static int loop__i;
+  81:static int loop__sum;
+  82:static int loop__result;
+  83:static int loop(int n)
+  101:        return loop__result;
+  104:      if (loop__i < loop__n)
+  111:    if (loop__n > 100)
+  112:      return loop__plain(loop__n - 100);
+  113:    return loop__sum;
+  116:static int loop__plain(int n)
+  128:    return loop__plain(n - 100);
+  133:  return loop__plain(n) + 1;
+  165:  kernel_trail_region_stamped((void *)&loop__i, 4UL, kernel_trail_stamps__loop__i);
+  166:  kernel_trail_region_stamped((void *)&loop__n, 4UL, kernel_trail_stamps__loop__n);
+  167:  kernel_trail_region_stamped((void *)&loop__result, 4UL, kernel_trail_stamps__loop__result);
+  168:  kernel_trail_region_stamped((void *)&loop__sum, 4UL, kernel_trail_stamps__loop__sum);
   $ for f in out/kernel.c entries.c prims.c ../$R/kernel_trail.c driver.c; do gcc -std=gnu11 -Wall -Werror -fno-stack-protector -I ../$R -I . -c $f -o $(basename $f .c).o || exit 1; done
   $ gcc kernel.o entries.o prims.o kernel_trail.o driver.o -o run && ./run
   job: 45, 5 suspensions
