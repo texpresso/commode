@@ -1,0 +1,4 @@
+(cram
+ (deps %{bin:boundary} %{bin:commode} (glob_files *.c) in.txt
+  ../../runtime/kernel_trail.c ../../runtime/kernel_trail.h
+  ../../runtime/kernel_io.c ../../runtime/kernel_io.h))

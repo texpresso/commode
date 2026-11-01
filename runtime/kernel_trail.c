@@ -58,6 +58,11 @@ struct region {
   int heap, live;
   /* whether the stamps belong to the runtime */
   int own_stamps;
+  /* whether the kernel freed the block, while a checkpoint is live */
+  int freed;
+  /* the number of regions added before it, restored by the backtracks:
+     the same in replays, unlike addresses */
+  uint64_t serial;
 };
 
 /* regions, by id; region_count is the number of ids used */
@@ -138,6 +143,8 @@ static size_t find(uintptr_t a)
   return SIZE_MAX;
 }
 
+static uint64_t serials;
+
 static size_t add_region(void *p, size_t n, int heap, size_t born)
 {
   uintptr_t a = (uintptr_t)p;
@@ -152,7 +159,7 @@ static size_t add_region(void *p, size_t n, int heap, size_t born)
     }
     id = region_count++;
   }
-  regions[id] = (struct region){ a, a + n, NULL, born, heap, 1, 1 };
+  regions[id] = (struct region){ a, a + n, NULL, born, heap, 1, 1, 0, serials++ };
   for (uintptr_t page = a >> PAGE_BITS; page <= (a + n - 1) >> PAGE_BITS; page++) {
     struct page *pg = page_slot(page, 1);
     if (pg->n == pg->cap) {
@@ -214,6 +221,14 @@ static size_t length, capacity, logged;
 static size_t *marks, depth, marks_cap;
 /* whether the kernel was suspended, at each checkpoint */
 static int *marks_suspended;
+/* the serial of the next region, at each checkpoint */
+static uint64_t *marks_serials;
+/* the passes left before the kernel yields, at each checkpoint */
+static long *marks_countdown;
+extern long kernel_trail_countdown;
+/* the states of the outside, at each checkpoint */
+static void **marks_outside;
+static const struct kernel_trail_outside *outside;
 int kernel_trail_suspended;
 static uint32_t epoch = 1;
 /* the epoch while a checkpoint is live, 0 otherwise: read by the fast
@@ -306,6 +321,19 @@ void kernel_trail_region(void *p, size_t n)
 
 static int running;
 
+void kernel_trail_attach(const struct kernel_trail_outside *o)
+{
+  if (depth > 0) fail("attaching an outside while a checkpoint is live");
+  outside = o;
+}
+
+/* Release the states of the outside at checkpoints [c] and after */
+static void release_outside(size_t c)
+{
+  if (outside)
+    for (size_t k = depth; k > c; k--) outside->release(marks_outside[k - 1]);
+}
+
 kernel_checkpoint_t kernel_trail_checkpoint(void)
 {
   if (running) fail("checkpoint during a kernel call");
@@ -317,8 +345,14 @@ kernel_checkpoint_t kernel_trail_checkpoint(void)
     marks_cap = marks_cap ? 2 * marks_cap : 64;
     marks = xrealloc(marks, marks_cap * sizeof *marks);
     marks_suspended = xrealloc(marks_suspended, marks_cap * sizeof *marks_suspended);
+    marks_outside = xrealloc(marks_outside, marks_cap * sizeof *marks_outside);
+    marks_countdown = xrealloc(marks_countdown, marks_cap * sizeof *marks_countdown);
+    marks_serials = xrealloc(marks_serials, marks_cap * sizeof *marks_serials);
   }
+  marks_serials[depth] = serials;
+  marks_countdown[depth] = kernel_trail_countdown;
   marks_suspended[depth] = kernel_trail_suspended;
+  marks_outside[depth] = outside ? outside->save() : NULL;
   marks[depth++] = length;
   next_epoch();
   return depth - 1;
@@ -341,22 +375,32 @@ void kernel_trail_backtrack(kernel_checkpoint_t c)
         free(e->addr);
         break;
       }
-      case FREE:
+      case FREE: {
         /* the block is alive again */
+        size_t i = block(e->addr);
+        if (i != SIZE_MAX) regions[i].freed = 0;
+        break;
+      }
       case GIVEN:
         break;
     }
   }
+  release_outside(c + 1);
   depth = c + 1;
   kernel_trail_suspended = marks_suspended[c];
+  kernel_trail_countdown = marks_countdown[c];
+  serials = marks_serials[c];
+  if (outside) outside->restore(marks_outside[c]);
   next_epoch();
 }
 
 void kernel_trail_release(kernel_checkpoint_t c)
 {
   if (c >= depth) return;
+  release_outside(c);
   depth = c;
   if (depth > 0) return;
+  if (outside && outside->settled) outside->settled();
   kernel_trail_live_epoch = 0;
   for (size_t k = 0; k < length; k++)
     if (trail[k].kind == FREE) {
@@ -429,10 +473,49 @@ void kernel_trail_suspend(void) { kernel_trail_suspended = 1; }
 void kernel_trail_resumed(void) { kernel_trail_suspended = 0; }
 int kernel_trail_is_suspended(void) { return kernel_trail_suspended; }
 
-/* A hash of the contents of the kernel memory, in address order */
-static int by_start(const void *a, const void *b)
+/* A hash of the contents of the kernel memory, independent of the
+   addresses of its regions, the same in replays: the regions are taken in
+   the order of their serials, and the words that point into a region are
+   replaced by its serial and their offset in it. The other words that
+   point into the memory mappings of the process are taken as pointers to
+   the objects of the outside, and ignored (without /proc/self/maps, the
+   words between the lowest and the highest region). */
+struct mapping { uintptr_t start, end; };
+
+static size_t read_mappings(struct mapping **out)
 {
-  uintptr_t x = regions[*(const size_t *)a].start, y = regions[*(const size_t *)b].start;
+  FILE *f = fopen("/proc/self/maps", "r");
+  if (!f) return 0;
+  struct mapping *m = NULL;
+  size_t n = 0, cap = 0;
+  unsigned long start, end;
+  char line[512];
+  while (fgets(line, sizeof line, f))
+    if (sscanf(line, "%lx-%lx", &start, &end) == 2) {
+      if (n == cap) m = xrealloc(m, (cap = 2 * cap + 64) * sizeof *m);
+      m[n++] = (struct mapping){ start, end };
+    }
+  fclose(f);
+  *out = m;
+  return n;
+}
+
+/* whether [w] is in one of the [n] mappings, sorted */
+static int mapped(const struct mapping *m, size_t n, uintptr_t w)
+{
+  size_t lo = 0, hi = n;
+  while (lo < hi) {
+    size_t mid = (lo + hi) / 2;
+    if (w < m[mid].start) hi = mid;
+    else if (w >= m[mid].end) lo = mid + 1;
+    else return 1;
+  }
+  return 0;
+}
+
+static int by_serial(const void *a, const void *b)
+{
+  uint64_t x = regions[*(const size_t *)a].serial, y = regions[*(const size_t *)b].serial;
   return x < y ? -1 : x > y;
 }
 
@@ -440,24 +523,47 @@ unsigned long long kernel_trail_hash(void)
 {
   size_t *ids = malloc((region_count + 1) * sizeof *ids), n = 0;
   if (!ids) fail("out of memory");
+  uintptr_t lo = UINTPTR_MAX, hi = 0;
   for (size_t i = 0; i < region_count; i++)
-    if (regions[i].live) ids[n++] = i;
-  qsort(ids, n, sizeof *ids, by_start);
+    if (regions[i].live) {
+      /* the freed blocks are still the targets of dangling pointers */
+      if (regions[i].start < lo) lo = regions[i].start;
+      if (regions[i].end > hi) hi = regions[i].end;
+      if (!regions[i].freed) ids[n++] = i;
+    }
+  qsort(ids, n, sizeof *ids, by_serial);
+  struct mapping *maps = NULL;
+  size_t map_count = read_mappings(&maps);
+  if (map_count == 0) {
+    maps = xrealloc(NULL, sizeof *maps);
+    maps[0] = (struct mapping){ lo, hi };
+    map_count = 1;
+  }
   uint64_t h = 1469598103934665603ull;
+#define MIX(x) (h = (h ^ (uint64_t)(x)) * 1099511628211ull, h ^= h >> 29)
   for (size_t k = 0; k < n; k++) {
-    const unsigned char *p = (const unsigned char *)regions[ids[k]].start;
-    size_t len = regions[ids[k]].end - regions[ids[k]].start;
-    h = (h ^ len) * 1099511628211ull;
+    const struct region *r = &regions[ids[k]];
+    const unsigned char *p = (const unsigned char *)r->start;
+    size_t len = r->end - r->start;
+    MIX(len);
     size_t j = 0;
     for (; j + 8 <= len; j += 8) {
       uint64_t w;
       memcpy(&w, p + j, 8);
-      h = (h ^ w) * 1099511628211ull;
-      h ^= h >> 29;
+      size_t i;
+      if (w < maps[0].start || w >= maps[map_count - 1].end || !mapped(maps, map_count, w))
+        MIX(w);
+      else if ((i = find(w)) != SIZE_MAX) {
+        MIX(0x9e3779b97f4a7c15ull ^ regions[i].serial);
+        MIX(w - regions[i].start);
+      } else
+        MIX(0x7f4a7c159e3779b9ull);
     }
     for (; j < len; j++)
-      h = (h ^ p[j]) * 1099511628211ull;
+      MIX(p[j]);
   }
+#undef MIX
+  free(maps);
   free(ids);
   return h;
 }
@@ -477,7 +583,8 @@ static void *allocated(void *p, size_t n)
 
 void *kernel_trail_malloc(size_t n)
 {
-  return allocated(malloc(n ? n : 1), n);
+  /* zeroed, so that the hash does not depend on the previous contents */
+  return allocated(calloc(1, n ? n : 1), n);
 }
 
 void *kernel_trail_calloc(size_t k, size_t n)
@@ -489,6 +596,8 @@ void kernel_trail_free(void *p)
 {
   if (!p) return;
   if (depth > 0) {
+    size_t i = block(p);
+    if (i != SIZE_MAX) regions[i].freed = 1;
     push(FREE, p, 0);
     return;
   }

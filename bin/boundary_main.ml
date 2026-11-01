@@ -24,6 +24,7 @@ let trail = ref None
 let polls = ref []
 let annotations = ref None
 let resume = ref None
+let io = ref false
 
 let opts = Arg.align ([
     "-outside", Arg.Rest (fun f -> outside := f :: !outside),
@@ -50,6 +51,8 @@ let opts = Arg.align ([
     "FUNC Poll the stop flag in FUNC, that may run for an unbounded time (with -trail)";
     "-resume", Arg.String (fun r -> resume := Some r),
     "FUNC:LABEL Make the kernel resumable at LABEL in FUNC: it yields there (with -trail)";
+    "-io", Arg.Set io,
+    " Redirect the stdio and clock calls of the kernel to the restorable I/O of the runtime (with -trail)";
     "-annotations", Arg.String (fun f -> annotations := Some f),
     "FILE Annotations of the primitives, for the trail";
   ] @ Cli.options)
@@ -75,10 +78,13 @@ let () =
     (prerr_endline "boundary: -trail needs -interface"; exit 2);
   let unit ~kernel path =
     let program = elaborate path in
-    let program = if kernel && !trail <> None then Trail.Log.prepare program else program in
+    let program =
+      if kernel && !trail <> None then Trail.Log.prepare ~io:!io program else program in
     { Boundary.path; program; kernel } in
   let tus = List.rev_map (unit ~kernel:true) !kernel
             @ List.rev_map (unit ~kernel:false) !outside in
+  if !io && !trail = None then
+    (prerr_endline "boundary: -io needs -trail"; exit 2);
   if !resume <> None && !trail = None then
     (prerr_endline "boundary: -resume needs -trail"; exit 2);
   let chain, tus = match !resume with
@@ -129,7 +135,7 @@ let () =
           Boundary.interface_header ~includes names ~guard:(guard f) oc t)) !interface;
   Option.iter (fun f ->
       let header = Filename.basename (Option.get !interface) in
-      with_out f (fun oc -> Trail.Log.entries_file ~header oc t)) !trail;
+      with_out f (fun oc -> Trail.Log.entries_file ~io:!io ~header oc t)) !trail;
   Option.iter (fun dir ->
       if not (Sys.file_exists dir) then Sys.mkdir dir 0o755;
       List.iter (fun (tu : Boundary.tu) ->

@@ -47,6 +47,19 @@ void kernel_trail_request_yield(void);
 /* Whether the kernel is suspended at its resume point */
 int kernel_trail_is_suspended(void);
 
+/* The state of the outside of the kernel that depends on it, such as its
+   files, is saved with each checkpoint and restored by the backtracks to
+   it: [save] returns the saved state, given to [restore] and [release];
+   [settled] is called when no checkpoint is live anymore */
+struct kernel_trail_outside {
+  void *(*save)(void);
+  void (*restore)(void *saved);
+  void (*release)(void *saved);
+  void (*settled)(void);
+};
+/* Attach an outside, before the first checkpoint; [o] is not copied */
+void kernel_trail_attach(const struct kernel_trail_outside *o);
+
 /* A hash of the memory of the kernel, to check backtracking */
 unsigned long long kernel_trail_hash(void);
 

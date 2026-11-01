@@ -14,7 +14,7 @@
  (name commode)
  (public_name commode)
  (modules commode)
- (libraries typing cli))
+ (libraries typing cli trail))
 
 (executable
  (name preprocess)
