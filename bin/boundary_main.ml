@@ -6,7 +6,8 @@ let usage_msg =
    Analyze the boundary of a kernel made of the given translation units:\n\
    report its entry points, primitives and state, and optionally write\n\
    the kernel with renamed primitives, the header of the primitives and\n\
-   their default implementation, and the interface of the kernel.\n\
+   their default implementation, and the interface of the kernel; with\n\
+   -trail, the kernel logs its mutations, to be backtracked.\n\
    Options available:"
 
 let kernel = ref []
@@ -19,6 +20,9 @@ let defaults = ref None
 let interface = ref None
 let interface_includes = ref []
 let out_dir = ref None
+let trail = ref None
+let polls = ref []
+let annotations = ref None
 
 let opts = Arg.align ([
     "-outside", Arg.Rest (fun f -> outside := f :: !outside),
@@ -39,6 +43,12 @@ let opts = Arg.align ([
     "HEADER Include HEADER in the interface instead of declaring its types";
     "-out-dir", Arg.String (fun d -> out_dir := Some d),
     "DIR Write the kernel units, using the primitives";
+    "-trail", Arg.String (fun f -> trail := Some f),
+    "FILE.c Log the mutations of the kernel; write the registration of its state and its interruptible entry points (needs -interface)";
+    "-poll", Arg.String (fun f -> polls := f :: !polls),
+    "FUNC Poll the stop flag in FUNC, that may run for an unbounded time (with -trail)";
+    "-annotations", Arg.String (fun f -> annotations := Some f),
+    "FILE Annotations of the primitives, for the trail";
   ] @ Cli.options)
 
 let elaborate path =
@@ -58,16 +68,29 @@ let () =
   if !kernel = [] then (Arg.usage opts usage_msg; exit 2);
   if !defaults <> None && !header = None then
     (prerr_endline "boundary: -defaults needs -header"; exit 2);
+  if !trail <> None && !interface = None then
+    (prerr_endline "boundary: -trail needs -interface"; exit 2);
   let unit ~kernel path =
-    { Boundary.path; program = elaborate path; kernel } in
+    let program = elaborate path in
+    let program = if kernel && !trail <> None then Trail.prepare program else program in
+    { Boundary.path; program; kernel } in
   let tus = List.rev_map (unit ~kernel:true) !kernel
             @ List.rev_map (unit ~kernel:false) !outside in
-  let t = Boundary.analyze ~entries:(List.rev !entries) tus in
+  let runtime = if !trail <> None then Trail.is_runtime else fun _ -> false in
+  let t = Boundary.analyze ~entries:(List.rev !entries) ~runtime tus in
+  List.iter (fun f ->
+      if not (Hashtbl.mem t.nodes (Boundary.Ext f)) then
+        (Printf.eprintf "boundary: -poll %s: not a function of the kernel\n" f; exit 2))
+    !polls;
   let names = !names in
+  let annotations = Option.map Trail.parse_annotations !annotations in
+  Option.iter (fun a -> ignore (Trail.resolve t a)) annotations;
   Boundary.check_names names t;
   begin match !report with
     | None -> Boundary.report names stdout t
-    | Some f -> with_out f (fun oc -> Boundary.report names oc t)
+    | Some f -> with_out f (fun oc ->
+        Boundary.report names oc t;
+        if !trail <> None then Trail.report oc t)
   end;
   Option.iter (fun f ->
       with_out f (fun oc -> Boundary.prims_header names ~guard:(guard f) oc t)) !header;
@@ -78,11 +101,17 @@ let () =
       let includes = List.rev_map (fun h -> h, elaborate h) !interface_includes in
       with_out f (fun oc ->
           Boundary.interface_header ~includes names ~guard:(guard f) oc t)) !interface;
+  Option.iter (fun f ->
+      let header = Filename.basename (Option.get !interface) in
+      with_out f (fun oc -> Trail.entries_file ~header oc t)) !trail;
   Option.iter (fun dir ->
       if not (Sys.file_exists dir) then Sys.mkdir dir 0o755;
       List.iter (fun (tu : Boundary.tu) ->
           if tu.kernel then
             with_out (Filename.concat dir (Filename.basename tu.path))
-              (fun oc -> Boundary.print_unit names oc t tu))
+              (fun oc ->
+                 let transform = Option.map (fun _ ->
+                     Trail.transform ?annotations ~polls:!polls t) !trail in
+                 Boundary.print_unit ?transform names oc t tu))
         tus)
     !out_dir

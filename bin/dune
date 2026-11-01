@@ -26,4 +26,4 @@
  (name boundary_main)
  (public_name boundary)
  (modules boundary_main)
- (libraries typing cli boundary))
+ (libraries typing cli boundary trail))

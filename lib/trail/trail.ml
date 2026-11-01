@@ -1,0 +1,401 @@
+(* The naive trail: make a kernel backtrackable by logging its mutations.
+
+   Checkpoints are taken, and backtracked to, only when no kernel function
+   is running, so only the memory of the kernel needs restoring, not its
+   stack. The runtime (runtime/kernel_trail.c) knows this memory as
+   regions: the variables of the kernel, which each unit registers, and
+   the blocks it allocates. The kernel is transformed so that:
+   - a store that may reach this memory, because its target is not a local
+     object, first passes the address of its target to the runtime:
+     [lhs = rhs] becomes [*(T * )kernel_trail_store(&lhs, sizeof(T)) = rhs];
+     the runtime logs the old contents of the words it touches, once per
+     checkpoint; when the target is part of a variable, the runtime is
+     given the variable and the stamps of its words, kept in a companion
+     array, to log without looking the address up;
+   - a call to a primitive passes the pointers to objects that it may
+     write the same way; the extent of buffers (char or void pointers) is
+     unknown, they are only reported;
+   - allocation functions and the libc functions writing through pointers
+     are redirected to the runtime, which logs what they write;
+   - static local variables are moved to file scope, to be registered;
+   - the functions that may run for an unbounded time, given by the user,
+     poll a stop flag; when it is set, the running kernel call is
+     interrupted: it jumps back to its entry point, which returns.
+
+   Annotations, in a separate file, describe what the analysis cannot
+   find. One per line, # starts a comment:
+   - [gives PRIM PARAM...]: the blocks passed to the primitive PRIM as
+     these parameters leave the kernel, the primitive frees or keeps them;
+     backtracking does not free them. *)
+
+open Typing.Types
+
+let prefix = "kernel_trail_"
+let is_runtime name = String.starts_with ~prefix name
+
+(* Functions of the C library implemented by the runtime *)
+let redirected = [
+  "malloc"; "calloc"; "realloc"; "free"; "strdup"; "strndup";
+  "memcpy"; "memmove"; "memset"; "strcpy"; "strncpy"; "strcat"; "strncat";
+  "sprintf"; "snprintf"; "vsprintf"; "vsnprintf"; "strftime";
+]
+
+(* Redirect the calls of the kernel to the runtime, before the analysis *)
+let prepare (p : program) =
+  let vars = Hashtbl.create 17 in
+  let redirect v =
+    if Boundary.is_external v && List.mem v.v_name redirected then
+      match Hashtbl.find_opt vars v.v_id with
+      | Some v' -> v'
+      | None ->
+        let v' = { v with v_name = prefix ^ v.v_name } in
+        Hashtbl.add vars v.v_id v';
+        v'
+    else v
+  in
+  let p = List.map (function
+      | D_var ({var; spec; _} as d) when redirect var != var ->
+        D_var { d with var = redirect var; spec = { spec with asm_label = None } }
+      | D_func ({var; spec; _} as d) when redirect var != var ->
+        D_func { d with var = redirect var; spec = { spec with asm_label = None } }
+      | d -> d) p in
+  Typing.Rewrite.program (fun e -> match e.e with
+      | Var v -> { e with e = Var (redirect v) }
+      | _ -> e) p
+
+(* Annotations *)
+
+type annotations = {
+  (* primitive, and the parameters it takes ownership of *)
+  gives: (string * string list) list;
+}
+
+let no_annotations = { gives = [] }
+
+let parse_annotations path =
+  let gives = ref [] in
+  In_channel.with_open_text path In_channel.input_lines
+  |> List.iteri (fun i line ->
+      let line = match String.index_opt line '#' with
+        | Some j -> String.sub line 0 j
+        | None -> line in
+      match String.split_on_char ' ' line |> List.filter (( <> ) "") with
+      | [] -> ()
+      | "gives" :: prim :: (_ :: _ as params) -> gives := (prim, params) :: !gives
+      | _ -> failwith (Printf.sprintf "%s:%d: invalid annotation" path (i + 1)));
+  { gives = List.rev !gives }
+
+(* Check the annotations against the primitives: the indices of the given
+   parameters, by primitive *)
+let resolve (t : Boundary.t) a =
+  List.map (fun (prim, params) ->
+      let fail fmt = Printf.ksprintf failwith ("annotation 'gives %s': " ^^ fmt) prim in
+      match Hashtbl.find_opt t.prims prim with
+      | None -> fail "not a primitive"
+      | Some p ->
+        let f = match p.p_var.v_ty.desc with Func f -> f | _ -> fail "not a function" in
+        prim, List.map (fun name ->
+            let rec index i = function
+              | [] -> fail "no parameter '%s'" name
+              | (pa : param) :: _ when pa.pname = Some name -> i
+              | _ :: l -> index (i + 1) l in
+            index 0 f.params) params)
+    a.gives
+
+(* Runtime functions used by the transformed kernel *)
+
+let void_ptr = Ty.ptr Ty.void
+
+let runtime_fn name ret params =
+  { v_name = prefix ^ name; v_id = fresh_id (); v_storage = Extern; v_global = true;
+    v_align = None; v_defined = false;
+    v_ty = Ty.mk (Func { ret; params = List.map (fun pty -> { pname = None; pty }) params;
+                         proto = true; variadic = false }) }
+
+let store_fn = lazy (runtime_fn "store" void_ptr [void_ptr; Ty.size_t ()])
+let region_fn = lazy (runtime_fn "region" Ty.void [void_ptr; Ty.size_t ()])
+let poll_fn = lazy (runtime_fn "poll" Ty.void [])
+let give_fn = lazy (runtime_fn "give" void_ptr [void_ptr])
+let store_in_fn = lazy (runtime_fn "store_in" void_ptr
+                          [void_ptr; Ty.size_t (); void_ptr; Ty.size_t (); Ty.ptr Ty.uint])
+let region_stamped_fn = lazy (runtime_fn "region_stamped" Ty.void
+                                [void_ptr; Ty.size_t (); Ty.ptr Ty.uint])
+let stopping_var = lazy
+  { (runtime_fn "stopping" Ty.void []) with
+    v_ty = { Ty.int with quals = { no_quals with atomic = true } } }
+
+let size_of ty = Expr.mk (Ty.size_t ()) (Const_int (Int64.of_int (Ty.size ty)))
+let cast ty e = Expr.mk ty (Cast { implicit = false; arg = e })
+let addr e = Expr.mk (Ty.ptr e.ty) (Addr e)
+
+(* [p], returned by the runtime after logging [n] bytes at [p] *)
+let logged p n =
+  cast p.ty (Boundary.call_of (Lazy.force store_fn) [cast void_ptr p; n] void_ptr)
+
+(* Objects of the stack frame, that a checkpoint does not need *)
+let rec local_object e = match e.e with
+  | Var v -> not v.v_global
+  | Member (a, _) -> local_object a
+  | Index (a, i) -> local_array a || local_array i
+  | _ -> false
+
+and local_array e = match e.e with
+  | Decay a -> local_object a
+  | _ -> false
+
+(* The variable an lvalue is part of, if not reached through a pointer *)
+let rec global_root e = match e.e with
+  | Var v when v.v_global -> Some v
+  | Member (a, _) -> global_root a
+  | Index (a, i) ->
+    begin match a.e, i.e with
+      | Decay b, _ | _, Decay b -> global_root b
+      | _ -> None
+    end
+  | _ -> None
+
+(* The stamps of the words of the variables of the kernel *)
+let stamps_size v = Ty.size v.v_ty / 8 + 2
+
+(* [name] is the printed name of the variable *)
+let stamps_var =
+  let vars = Hashtbl.create 97 in
+  fun ~name v ->
+    match Hashtbl.find_opt vars v.v_id with
+    | Some s -> s
+    | None ->
+      let s = { v with v_name = prefix ^ "stamps__" ^ name; v_id = fresh_id ();
+                       v_ty = Ty.mk (Array (Ty.uint, Some (stamps_size v)));
+                       v_storage = (if Boundary.is_external v then Extern else Static) } in
+      Hashtbl.add vars v.v_id s;
+      s
+
+let var_expr v = Expr.mk v.v_ty (Var v)
+let decay e = match e.ty.desc with
+  | Array (t, _) -> Expr.mk (Ty.ptr t) (Decay e)
+  | _ -> e
+
+(* An lvalue whose contents are logged first; for a bit-field, the
+   enclosing structure is logged. [stamped v] is the stamps of variable
+   [v], if it has some. *)
+let rec log_lvalue ~stamped lv = match lv.e with
+  | Member (a, m) when m.m_bitfield <> None ->
+    { lv with e = Member (log_lvalue ~stamped a, m) }
+  | _ ->
+    let p = addr lv and n = size_of lv.ty in
+    let p = match Option.bind (global_root lv) stamped with
+      | Some (v, stamps) ->
+        cast p.ty (Boundary.call_of (Lazy.force store_in_fn)
+                     [cast void_ptr p; n; cast void_ptr (addr (var_expr v)); size_of v.v_ty;
+                      decay (var_expr stamps)] void_ptr)
+      | None -> logged p n
+    in
+    Expr.mk lv.ty (Deref p)
+
+let is_buffer t = Ty.is_void t || (match t.desc with Int k -> Ty.is_char_kind k | _ -> false)
+
+(* The pointer parameters of a primitive through which it may write *)
+let written_pointee ty = match ty.desc with
+  | Ptr t when not t.quals.const && not (Ty.is_function t) -> Some t
+  | _ -> None
+
+let given p = cast p.ty (Boundary.call_of (Lazy.force give_fn) [cast void_ptr p] void_ptr)
+
+let instrument_expr ~gives ~stamped (t : Boundary.t) e =
+  match e.e with
+  | Assign (op, lv, rhs) when not (local_object lv) ->
+    { e with e = Assign (op, log_lvalue ~stamped lv, rhs) }
+  | Incdec (op, lv) when not (local_object lv) ->
+    { e with e = Incdec (op, log_lvalue ~stamped lv) }
+  | Call (f, args) ->
+    begin match (Boundary.strip f).e with
+      | Var v when Boundary.is_external v && Hashtbl.mem t.prims v.v_name ->
+        let given_params = Option.value (List.assoc_opt v.v_name gives) ~default:[] in
+        let args = List.mapi (fun i a ->
+            if List.mem i given_params then given a
+            else match written_pointee a.ty with
+              | Some p when not (is_buffer p) && Ty.is_complete p -> logged a (size_of p)
+              | _ -> a) args in
+        { e with e = Call (f, args) }
+      | _ -> e
+    end
+  | _ -> e
+
+(* Primitives that may write buffers of the kernel, of unknown extent *)
+let buffer_prims (t : Boundary.t) =
+  Boundary.sorted_prims t |> List.filter_map (fun (name, (p : Boundary.prim)) ->
+      match p.p_var.v_ty.desc with
+      | Func f ->
+        let params = List.filteri (fun _ (pa : param) ->
+            match written_pointee pa.pty with
+            | Some p -> is_buffer p
+            | None -> false) f.params in
+        if params = [] || List.mem name redirected then None
+        else Some (name, List.map (fun (pa : param) -> pa.pname) params)
+      | _ -> None)
+
+(* Statements *)
+
+let poll () =
+  S_if (var_expr (Lazy.force stopping_var),
+        S_expr (Boundary.call_of (Lazy.force poll_fn) [] Ty.void), None)
+
+let with_poll s = S_block [poll (); s]
+
+(* Map the statements of a function: remove its static local variables,
+   returned in order, and add polls if [polling] *)
+let rec map_stmt ~polling statics s =
+  let m = map_stmt ~polling statics in
+  let body s = if polling then with_poll (m s) else m s in
+  match s with
+  | S_decl ds ->
+    S_decl (List.filter (function
+        | D_var {var; storage = Static; _} as d when var.v_global ->
+          statics := d :: !statics; false
+        | _ -> true) ds)
+  | S_block ss -> S_block (List.map m ss)
+  | S_if (c, a, b) -> S_if (c, m a, Option.map m b)
+  | S_while (c, b) -> S_while (c, body b)
+  | S_do (b, c) -> S_do (body b, c)
+  | S_for f -> S_for { f with init = m f.init; body = body f.body }
+  | S_switch (c, b) -> S_switch (c, m b)
+  | S_case (c, b) -> S_case (c, m b)
+  | S_case_range (a, b, s) -> S_case_range (a, b, m s)
+  | S_default b -> S_default (m b)
+  | S_label (l, b) -> S_label (l, if polling then with_poll (m b) else m b)
+  | S_skip | S_expr _ | S_goto _ | S_break | S_continue | S_return _
+  | S_goto_computed _ | S_asm _ -> s
+
+let unit_name (tu : Boundary.tu) =
+  String.map (fun c -> match c with 'a'..'z' | 'A'..'Z' | '0'..'9' -> c | _ -> '_')
+    (Filename.remove_extension (Filename.basename tu.path))
+
+let register_name tu = prefix ^ "register_" ^ unit_name tu
+
+(* The name of the body of an entry point, wrapped to be interruptible *)
+let body_name name = "kernel_body_" ^ name
+
+let is_entry_function (t : Boundary.t) name =
+  List.mem name t.entries && not (Boundary.is_variable (Boundary.entry_node t name))
+
+(* Transform a kernel unit, after the rewriting of the boundary: returns
+   the new program, and the names of the moved statics and wrapped
+   entries *)
+let transform ?(annotations = no_annotations) ~polls (t : Boundary.t)
+    (tu : Boundary.tu) (p : program) =
+  let gives = resolve t annotations in
+  let renamed = Hashtbl.create 17 in
+  let p = List.concat_map (function
+      | D_func ({var; body; _} as d) ->
+        let statics = ref [] in
+        let polling = List.mem var.v_name polls in
+        let body = map_stmt ~polling statics body in
+        let body = if polling then with_poll body else body in
+        let statics = List.rev_map (fun d -> match d with
+            | D_var {var = v; _} ->
+              Hashtbl.replace renamed v.v_id (var.v_name ^ "__" ^ v.v_name); d
+            | _ -> d) !statics in
+        statics @ [D_func { d with body }]
+      | d -> [d]) p in
+  (* the state of the kernel: its variables that are not const *)
+  let state = List.filter_map (fun (_, (n : Boundary.node)) ->
+      let v = n.n_var in
+      let const = match v.v_ty.desc with
+        | Array (e, _) -> e.quals.const
+        | _ -> v.v_ty.quals.const in
+      match Ty.size v.v_ty with
+      | size when size > 0 && not const -> Some (n, v)
+      | _ | exception Ty.Incomplete -> None)
+      (Boundary.state t) in
+  let state_vars = Hashtbl.create 97 in
+  List.iter (fun ((n : Boundary.node), v) ->
+      (* a static variable of another unit is not visible here *)
+      if n.n_tu == tu || Boundary.is_external v then
+        Hashtbl.replace state_vars (Boundary.sym_of v) v)
+    state;
+  let used = Hashtbl.create 97 in
+  let stamps_var v =
+    stamps_var v ~name:(Option.value (Hashtbl.find_opt renamed v.v_id) ~default:v.v_name) in
+  let stamped v =
+    match Hashtbl.find_opt state_vars (Boundary.sym_of v) with
+    | Some v ->
+      let s = stamps_var v in
+      Hashtbl.replace used s.v_id s;
+      Some (v, s)
+    | None -> None
+  in
+  let p = Typing.Rewrite.program (instrument_expr ~gives ~stamped t) p in
+  (* the registration of the state defined in this unit, with the stamps
+     of its variables *)
+  let own = List.filter (fun ((n : Boundary.node), _) -> n.n_tu == tu) state in
+  let stamps = List.map (fun (_, v) ->
+      let s = stamps_var v in
+      Hashtbl.remove used s.v_id;
+      D_var { var = s; storage = (if Boundary.is_external v then Auto else Static);
+              spec = no_spec; ty = s.v_ty; init = None }) own in
+  let stamps_decls = Hashtbl.fold (fun _ s acc ->
+      Boundary.extern_decl s :: acc) used [] in
+  let state = List.map (fun (_, v) ->
+      S_expr (Boundary.call_of (Lazy.force region_stamped_fn)
+                [cast void_ptr (addr (var_expr v)); size_of v.v_ty;
+                 decay (var_expr (stamps_var v))] Ty.void)) own in
+  let reg = runtime_fn ("register_" ^ unit_name tu) Ty.void [] in
+  let reg = { reg with v_storage = Auto } in
+  let register = D_func { var = reg; storage = Auto; spec = no_spec; ty = reg.v_ty;
+                          params = []; body = S_block state } in
+  let decls = List.map (fun f -> Boundary.extern_decl (Lazy.force f))
+      [store_fn; region_fn; poll_fn; give_fn; store_in_fn; region_stamped_fn; stopping_var] in
+  let rename v =
+    match Hashtbl.find_opt renamed v.v_id with
+    | Some n -> Some n
+    | None when Boundary.is_external v && is_entry_function t v.v_name ->
+      Some (body_name v.v_name)
+    | None -> None
+  in
+  decls @ stamps @ stamps_decls @ p @ [register], rename
+
+(* The registration of all units, and the interruptible entry points *)
+let entries_file ~header oc (t : Boundary.t) =
+  let pr fmt = Printf.fprintf oc fmt in
+  pr "/* Registration of the state of the kernel and interruptible entry\n   points, generated by commode */\n\n";
+  pr "#include <setjmp.h>\n#include \"%s\"\n\n" header;
+  pr "extern jmp_buf *kernel_trail_enter(void);\nextern void kernel_trail_leave(void);\n\n";
+  let kernel = List.filter (fun (tu : Boundary.tu) -> tu.kernel) t.tus in
+  List.iter (fun tu -> pr "void %s(void);\n" (register_name tu)) kernel;
+  pr "\nvoid kernel_trail_register_all(void)\n{\n";
+  List.iter (fun tu -> pr "  %s();\n" (register_name tu)) kernel;
+  pr "}\n";
+  List.iter (fun name ->
+      if is_entry_function t name then begin
+        let n = Boundary.entry_node t name in
+        let v = n.n_var in
+        let f = match v.v_ty.desc with Func f -> f | _ -> assert false in
+        Typing.Cprint.prepare n.n_tu.program;
+        let params = List.mapi (fun i (pa : param) ->
+            { pa with pname = Some (Printf.sprintf "a%d" i) }) f.params in
+        let ty name ret = Typing.Cprint.ty_decl ~name
+            (Ty.mk (Func { f with ret; params })) in
+        let args = String.concat ", " (List.mapi (fun i _ -> Printf.sprintf "a%d" i) params) in
+        let void = Ty.is_void f.ret in
+        pr "\nextern %s;\n%s\n{\n" (ty (body_name name) f.ret) (ty name f.ret);
+        pr "  if (setjmp(*kernel_trail_enter()) != 0) {\n    kernel_trail_leave();\n";
+        if void then begin
+          pr "    return;\n  }\n  %s(%s);\n  kernel_trail_leave();\n" (body_name name) args
+        end else begin
+          let decl n = Typing.Cprint.ty_decl ~name:n f.ret in
+          pr "    %s = {0};\n    return z;\n  }\n" (decl "z");
+          pr "  %s = %s(%s);\n  kernel_trail_leave();\n  return r;\n" (decl "r")
+            (body_name name) args
+        end;
+        pr "}\n"
+      end)
+    t.entries
+
+let report oc t =
+  let l = buffer_prims t in
+  Printf.fprintf oc "\nPrimitives that may write kernel buffers of unknown extent (%d):\n"
+    (List.length l);
+  List.iter (fun (name, params) ->
+      Printf.fprintf oc "  %s: %s\n" name
+        (String.concat ", " (List.map (Option.value ~default:"?") params)))
+    l

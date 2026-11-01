@@ -236,7 +236,7 @@ let scan_unit accessed tu f =
 
 let add_user users name = if List.mem name users then users else name :: users
 
-let analyze ?(entries = []) (tus : tu list) =
+let analyze ?(entries = []) ?(runtime = fun _ -> false) (tus : tu list) =
   let accessed = Hashtbl.create 97 in
   let nodes = Hashtbl.create 997 in
   let outside_defs = Hashtbl.create 97 in
@@ -380,7 +380,7 @@ let analyze ?(entries = []) (tus : tu list) =
           let s' = sym_of v in
           if Hashtbl.mem nodes s' then visit s'
           else match s' with
-            | Ext name when not (is_builtin name) ->
+            | Ext name when not (is_builtin name || runtime name) ->
               let p = match Hashtbl.find_opt prims name with
                 | Some p -> p
                 | None ->
@@ -507,7 +507,7 @@ let setter names n =
 (* Print a kernel unit: function primitives renamed, data primitives
    through their accessors, without the unreachable definitions, and with
    the setters of the variables it defines *)
-let print_unit names oc t tu =
+let print_unit ?transform names oc t tu =
   let accessors = Hashtbl.create 7 in
   let data name = match Hashtbl.find_opt t.prims name with
     | Some p when not (is_function_prim p) ->
@@ -537,8 +537,15 @@ let print_unit names oc t tu =
       let n = entry_node t e in
       if n.n_tu == tu && settable n then Some (snd (setter names n)) else None)
       (written t) in
-  let config = { Typing.Cprint.default_config with rename = renaming names t } in
-  Typing.Cprint.program ~config oc (program @ setters)
+  let program, rename = match transform with
+    | Some f -> f tu (program @ setters)
+    | None -> program @ setters, (fun _ -> None)
+  in
+  let rename v = match rename v with
+    | Some n -> Some n
+    | None -> renaming names t v in
+  let config = { Typing.Cprint.default_config with rename } in
+  Typing.Cprint.program ~config oc program
 
 (* Headers *)
 
