@@ -15,6 +15,7 @@
    frees them. While a checkpoint is live, frees are deferred, until all
    checkpoints are released. */
 
+#include <limits.h>
 #include <setjmp.h>
 #include <stdarg.h>
 #include <stdatomic.h>
@@ -211,6 +212,9 @@ struct entry {
 static struct entry *trail;
 static size_t length, capacity, logged;
 static size_t *marks, depth, marks_cap;
+/* whether the kernel was suspended, at each checkpoint */
+static int *marks_suspended;
+int kernel_trail_suspended;
 static uint32_t epoch = 1;
 /* the epoch while a checkpoint is live, 0 otherwise: read by the fast
    paths of the transformed kernel */
@@ -312,7 +316,9 @@ kernel_checkpoint_t kernel_trail_checkpoint(void)
   if (depth == marks_cap) {
     marks_cap = marks_cap ? 2 * marks_cap : 64;
     marks = xrealloc(marks, marks_cap * sizeof *marks);
+    marks_suspended = xrealloc(marks_suspended, marks_cap * sizeof *marks_suspended);
   }
+  marks_suspended[depth] = kernel_trail_suspended;
   marks[depth++] = length;
   next_epoch();
   return depth - 1;
@@ -342,6 +348,7 @@ void kernel_trail_backtrack(kernel_checkpoint_t c)
     }
   }
   depth = c + 1;
+  kernel_trail_suspended = marks_suspended[c];
   next_epoch();
 }
 
@@ -392,6 +399,67 @@ void kernel_trail_poll(void)
     interrupted = 1;
     longjmp(entry, 1);
   }
+}
+
+/* Suspension, at the resume point of the kernel */
+
+long kernel_trail_countdown = LONG_MAX;
+static long step_limit;
+static atomic_int yield_requested;
+
+void kernel_trail_set_step_limit(long n)
+{
+  step_limit = n;
+  kernel_trail_countdown = n > 0 ? n : LONG_MAX;
+}
+
+void kernel_trail_request_yield(void)
+{
+  atomic_store(&yield_requested, 1);
+  kernel_trail_countdown = 0;
+}
+
+int kernel_trail_should_yield(void)
+{
+  kernel_trail_countdown = step_limit > 0 ? step_limit : LONG_MAX;
+  return atomic_exchange(&yield_requested, 0) || step_limit > 0;
+}
+
+void kernel_trail_suspend(void) { kernel_trail_suspended = 1; }
+void kernel_trail_resumed(void) { kernel_trail_suspended = 0; }
+int kernel_trail_is_suspended(void) { return kernel_trail_suspended; }
+
+/* A hash of the contents of the kernel memory, in address order */
+static int by_start(const void *a, const void *b)
+{
+  uintptr_t x = regions[*(const size_t *)a].start, y = regions[*(const size_t *)b].start;
+  return x < y ? -1 : x > y;
+}
+
+unsigned long long kernel_trail_hash(void)
+{
+  size_t *ids = malloc((region_count + 1) * sizeof *ids), n = 0;
+  if (!ids) fail("out of memory");
+  for (size_t i = 0; i < region_count; i++)
+    if (regions[i].live) ids[n++] = i;
+  qsort(ids, n, sizeof *ids, by_start);
+  uint64_t h = 1469598103934665603ull;
+  for (size_t k = 0; k < n; k++) {
+    const unsigned char *p = (const unsigned char *)regions[ids[k]].start;
+    size_t len = regions[ids[k]].end - regions[ids[k]].start;
+    h = (h ^ len) * 1099511628211ull;
+    size_t j = 0;
+    for (; j + 8 <= len; j += 8) {
+      uint64_t w;
+      memcpy(&w, p + j, 8);
+      h = (h ^ w) * 1099511628211ull;
+      h ^= h >> 29;
+    }
+    for (; j < len; j++)
+      h = (h ^ p[j]) * 1099511628211ull;
+  }
+  free(ids);
+  return h;
 }
 
 /* Allocation */

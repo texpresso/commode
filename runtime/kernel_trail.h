@@ -35,6 +35,21 @@ void kernel_trail_request_stop(void);
 /* Whether the last kernel call was interrupted */
 int kernel_trail_interrupted(void);
 
+/* Resumption (boundary -resume FUNC:LABEL): the kernel yields at LABEL,
+   its entry point returns with the kernel suspended; calling the entry
+   point again, with any arguments, resumes it. A checkpoint taken while
+   the kernel is suspended restores the suspension. */
+
+/* Yield every [n] passes at the resume point (0: never) */
+void kernel_trail_set_step_limit(long n);
+/* Yield at the next pass; from a primitive or another thread */
+void kernel_trail_request_yield(void);
+/* Whether the kernel is suspended at its resume point */
+int kernel_trail_is_suspended(void);
+
+/* A hash of the memory of the kernel, to check backtracking */
+unsigned long long kernel_trail_hash(void);
+
 /* Statistics: entries in the trail, and words logged since the start */
 size_t kernel_trail_length(void);
 size_t kernel_trail_logged(void);

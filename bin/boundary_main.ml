@@ -23,6 +23,7 @@ let out_dir = ref None
 let trail = ref None
 let polls = ref []
 let annotations = ref None
+let resume = ref None
 
 let opts = Arg.align ([
     "-outside", Arg.Rest (fun f -> outside := f :: !outside),
@@ -47,6 +48,8 @@ let opts = Arg.align ([
     "FILE.c Log the mutations of the kernel; write the registration of its state and its interruptible entry points (needs -interface)";
     "-poll", Arg.String (fun f -> polls := f :: !polls),
     "FUNC Poll the stop flag in FUNC, that may run for an unbounded time (with -trail)";
+    "-resume", Arg.String (fun r -> resume := Some r),
+    "FUNC:LABEL Make the kernel resumable at LABEL in FUNC: it yields there (with -trail)";
     "-annotations", Arg.String (fun f -> annotations := Some f),
     "FILE Annotations of the primitives, for the trail";
   ] @ Cli.options)
@@ -72,25 +75,48 @@ let () =
     (prerr_endline "boundary: -trail needs -interface"; exit 2);
   let unit ~kernel path =
     let program = elaborate path in
-    let program = if kernel && !trail <> None then Trail.prepare program else program in
+    let program = if kernel && !trail <> None then Trail.Log.prepare program else program in
     { Boundary.path; program; kernel } in
   let tus = List.rev_map (unit ~kernel:true) !kernel
             @ List.rev_map (unit ~kernel:false) !outside in
-  let runtime = if !trail <> None then Trail.is_runtime else fun _ -> false in
+  if !resume <> None && !trail = None then
+    (prerr_endline "boundary: -resume needs -trail"; exit 2);
+  let chain, tus = match !resume with
+    | None -> [], tus
+    | Some r ->
+      let func, label = match String.split_on_char ':' r with
+        | [f; l] -> f, l
+        | _ -> prerr_endline "boundary: -resume FUNC:LABEL"; exit 2 in
+      let kernel = List.filter (fun (tu : Boundary.tu) -> tu.kernel) tus in
+      let chain, programs =
+        Trail.Resume.transform ~func ~label
+          (List.map (fun (tu : Boundary.tu) -> tu.program) kernel) in
+      let programs = ref programs in
+      chain, List.map (fun (tu : Boundary.tu) ->
+          if tu.kernel then begin
+            let p = List.hd !programs in
+            programs := List.tl !programs;
+            { tu with program = p }
+          end else tu) tus
+  in
+  let runtime = if !trail <> None then Trail.Log.is_runtime else fun _ -> false in
   let t = Boundary.analyze ~entries:(List.rev !entries) ~runtime tus in
   List.iter (fun f ->
       if not (Hashtbl.mem t.nodes (Boundary.Ext f)) then
         (Printf.eprintf "boundary: -poll %s: not a function of the kernel\n" f; exit 2))
     !polls;
   let names = !names in
-  let annotations = Option.map Trail.parse_annotations !annotations in
-  Option.iter (fun a -> ignore (Trail.resolve t a)) annotations;
+  let annotations = Option.map Trail.Log.parse_annotations !annotations in
+  Option.iter (fun a -> ignore (Trail.Log.resolve t a)) annotations;
   Boundary.check_names names t;
   begin match !report with
     | None -> Boundary.report names stdout t
     | Some f -> with_out f (fun oc ->
         Boundary.report names oc t;
-        if !trail <> None then Trail.report ?annotations oc t)
+        if !trail <> None then Trail.Log.report ?annotations oc t;
+        if chain <> [] then
+          Printf.fprintf oc "\nResumable at %s, through %s\n" (Option.get !resume)
+            (String.concat " -> " chain))
   end;
   Option.iter (fun f ->
       with_out f (fun oc -> Boundary.prims_header names ~guard:(guard f) oc t)) !header;
@@ -103,7 +129,7 @@ let () =
           Boundary.interface_header ~includes names ~guard:(guard f) oc t)) !interface;
   Option.iter (fun f ->
       let header = Filename.basename (Option.get !interface) in
-      with_out f (fun oc -> Trail.entries_file ~header oc t)) !trail;
+      with_out f (fun oc -> Trail.Log.entries_file ~header oc t)) !trail;
   Option.iter (fun dir ->
       if not (Sys.file_exists dir) then Sys.mkdir dir 0o755;
       List.iter (fun (tu : Boundary.tu) ->
@@ -111,8 +137,8 @@ let () =
             with_out (Filename.concat dir (Filename.basename tu.path))
               (fun oc ->
                  let transform = Option.map (fun _ ->
-                     Trail.transform ?annotations ~polls:!polls t) !trail in
-                 if !trail <> None then output_string oc (Trail.preamble ());
+                     Trail.Log.transform ?annotations ~polls:!polls t) !trail in
+                 if !trail <> None then output_string oc (Trail.Log.preamble ());
                  Boundary.print_unit ?transform names oc t tu))
         tus)
     !out_dir

@@ -257,8 +257,16 @@ let rec pure e = match e.e with
   | Cond (a, b, c) -> pure a && pure b && pure c
   | Assign _ | Incdec _ | Call _ | Compound_literal _ | Stmt_expr _ | Va_arg _ -> false
 
+(* Variables of the runtime are not kernel state *)
+let runtime_object lv = match global_root lv with
+  | Some v -> is_runtime v.v_name
+  | None -> false
+
 let instrument_expr ~annotated ~stamped (t : Boundary.t) e =
+  let not_logged lv = local_object lv || runtime_object lv in
   match e.e with
+  | Assign (_, lv, _) when not_logged lv -> e
+  | Incdec (_, lv) when not_logged lv -> e
   | Assign (op, lv, rhs) when not (local_object lv) ->
     { e with e = Assign (op, log_lvalue ~stamped lv, rhs) }
   | Incdec (op, lv) when not (local_object lv) ->
