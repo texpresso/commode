@@ -16,6 +16,8 @@
    checkpoints are released. */
 
 #include <limits.h>
+#include <malloc.h>
+#include <sys/mman.h>
 #include <setjmp.h>
 #include <stdarg.h>
 #include <stdatomic.h>
@@ -234,7 +236,9 @@ static size_t block(void *p)
 
 /* GIVEN: an allocation whose block left the kernel */
 /* DEFER: a call to a primitive, made when no checkpoint is live */
-enum kind { WORD, ALLOC, FREE, GIVEN, DEFER };
+/* ARENA_FREE, REUSE: a block of the arena put on, or taken from, the free
+   list of its class [len]; REUSE keeps its previous serial in [old] */
+enum kind { WORD, ALLOC, FREE, GIVEN, DEFER, ARENA_FREE, REUSE };
 
 struct entry {
   void *addr;
@@ -250,6 +254,7 @@ static size_t *marks, depth, marks_cap;
 static int *marks_suspended;
 /* the serial of the next region, at each checkpoint */
 static uint64_t *marks_serials;
+static char **marks_arena;
 /* the passes left before the kernel yields, at each checkpoint */
 static long *marks_countdown;
 extern long kernel_trail_countdown;
@@ -485,6 +490,109 @@ void kernel_trail_region(void *p, size_t n)
 
 static int running;
 
+/* The arena: from the first checkpoint on, the blocks of the kernel are
+   allocated there, deterministically: so that the replays get the same
+   addresses as the first run (Lua hashes pointers). A block takes the
+   last freed block of its size class, or the top of the arena; the free
+   lists and the top are part of the state, restored by the backtracks
+   (the trail entries ARENA_FREE and REUSE, and the top at each
+   checkpoint). A reused block keeps its region, and the time it was first
+   allocated: its stores are logged if it existed at the last checkpoint,
+   as for any block. */
+#define ARENA_SIZE ((size_t)1 << 38)
+#define CLASSES 256
+static char *arena, *arena_top;
+static struct { void **blocks; size_t n, cap; } free_lists[CLASSES];
+
+static int in_arena(const void *p)
+{
+  return arena && (const char *)p >= arena && (const char *)p < arena + ARENA_SIZE;
+}
+
+static void arena_map(void)
+{
+  if (arena) return;
+  void *m = mmap(NULL, ARENA_SIZE, PROT_READ | PROT_WRITE,
+                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+  if (m == MAP_FAILED) fail("cannot map the arena");
+  arena = arena_top = m;
+}
+
+/* The size class of [n] bytes, and its size: multiples of 16 bytes up to
+   512, then 4 classes per doubling */
+static unsigned size_class(size_t n, size_t *size)
+{
+  if (n <= 512) {
+    size_t c = n ? (n + 15) / 16 : 1;
+    *size = c * 16;
+    return (unsigned)c - 1;
+  }
+  int k = 63 - __builtin_clzll(n - 1);
+  size_t base = (size_t)1 << k, step = base / 4;
+  size_t q = (n - base + step - 1) / step;
+  *size = base + q * step;
+  return 32 + (unsigned)(k - 9) * 4 + (unsigned)(q - 1);
+}
+
+static void push_free(unsigned c, void *p)
+{
+  if (free_lists[c].n == free_lists[c].cap) {
+    free_lists[c].cap = free_lists[c].cap ? 2 * free_lists[c].cap : 64;
+    free_lists[c].blocks = xrealloc(free_lists[c].blocks, free_lists[c].cap * sizeof(void *));
+  }
+  free_lists[c].blocks[free_lists[c].n++] = p;
+}
+
+static void *pop_free(unsigned c, void *expected)
+{
+  if (free_lists[c].n == 0) fail("inconsistent free list");
+  void *p = free_lists[c].blocks[--free_lists[c].n];
+  if (expected && p != expected) fail("inconsistent free list");
+  return p;
+}
+
+/* A zeroed block of the arena for [n] bytes */
+static void *arena_alloc(size_t n)
+{
+  size_t size;
+  unsigned c = size_class(n, &size);
+  if (free_lists[c].n > 0) {
+    void *p = pop_free(c, NULL);
+    size_t i = block(p);
+    if (i == SIZE_MAX) fail("a free block of the arena without region");
+    struct region *r = &regions[i];
+    if (depth > 0) {
+      push(REUSE, p, c);
+      trail[length - 1].old = r->serial;
+    }
+    r->freed = 0;
+    r->serial = serials++;
+    /* zeroed, so that the hash does not depend on the previous contents */
+    memset(kernel_trail_store(p, size), 0, size);
+    return p;
+  }
+  if ((size_t)(arena + ARENA_SIZE - arena_top) < size) fail("the arena is full");
+  void *p = arena_top;
+  arena_top += size;
+  /* the memory above the top may hold blocks undone by a backtrack */
+  memset(p, 0, size);
+  if (depth > 0) {
+    add_region(p, size, 1, length);
+    push(ALLOC, p, 0);
+  } else
+    add_region(p, size, 1, SIZE_MAX);
+  return p;
+}
+
+static void arena_free(void *p, size_t i)
+{
+  size_t size;
+  unsigned c = size_class(regions[i].end - regions[i].start, &size);
+  regions[i].freed = 1;
+  push_free(c, p);
+  if (depth > 0) push(ARENA_FREE, p, c);
+}
+
 void kernel_trail_attach(const struct kernel_trail_outside *o)
 {
   if (depth > 0) fail("attaching an outside while a checkpoint is live");
@@ -515,12 +623,15 @@ kernel_checkpoint_t kernel_trail_checkpoint(void)
     marks_outside = xrealloc(marks_outside, marks_cap * sizeof *marks_outside);
     marks_countdown = xrealloc(marks_countdown, marks_cap * sizeof *marks_countdown);
     marks_serials = xrealloc(marks_serials, marks_cap * sizeof *marks_serials);
+    marks_arena = xrealloc(marks_arena, marks_cap * sizeof *marks_arena);
     marks_snapshot = xrealloc(marks_snapshot, marks_cap * sizeof *marks_snapshot);
     marks_stacks = xrealloc(marks_stacks, marks_cap * stack_count * sizeof *marks_stacks + 1);
   }
   mark_stacks(depth);
   marks_snapshot[depth] = take_snapshot();
   marks_serials[depth] = serials;
+  arena_map();
+  marks_arena[depth] = arena_top;
   marks_countdown[depth] = kernel_trail_countdown;
   marks_suspended[depth] = kernel_trail_suspended;
   marks_outside[depth] = outside ? outside->save() : NULL;
@@ -543,7 +654,20 @@ void kernel_trail_backtrack(kernel_checkpoint_t c)
       case ALLOC: {
         size_t i = block(e->addr);
         if (i != SIZE_MAX) remove_region(i);
-        free(e->addr);
+        if (!in_arena(e->addr)) free(e->addr);
+        break;
+      }
+      case ARENA_FREE: {
+        size_t i = block(e->addr);
+        pop_free(e->len, e->addr);
+        regions[i].freed = 0;
+        break;
+      }
+      case REUSE: {
+        size_t i = block(e->addr);
+        regions[i].freed = 1;
+        regions[i].serial = e->old;
+        push_free(e->len, e->addr);
         break;
       }
       case FREE: {
@@ -565,6 +689,7 @@ void kernel_trail_backtrack(kernel_checkpoint_t c)
   kernel_trail_suspended = marks_suspended[c];
   kernel_trail_countdown = marks_countdown[c];
   serials = marks_serials[c];
+  arena_top = marks_arena[c];
   restore_snapshot(marks_snapshot[c]);
   if (outside) outside->restore(marks_outside[c]);
   next_epoch();
@@ -607,12 +732,29 @@ void kernel_trail_request_stop(void) { atomic_store(&kernel_trail_stopping, 1); 
 
 int kernel_trail_interrupted(void) { return interrupted; }
 
+static int exited, exit_status;
+
 jmp_buf *kernel_trail_enter(void)
 {
   if (running) fail("the kernel is re-entered");
   running = 1;
   interrupted = 0;
+  exited = 0;
   return &entry;
+}
+
+void kernel_trail_exit(int status)
+{
+  if (!running) exit(status);
+  exited = 1;
+  exit_status = status;
+  longjmp(entry, 1);
+}
+
+int kernel_trail_exited(int *status)
+{
+  if (exited && status) *status = exit_status;
+  return exited;
 }
 
 void kernel_trail_leave(void) { running = 0; }
@@ -658,48 +800,27 @@ int kernel_trail_is_suspended(void) { return kernel_trail_suspended; }
 /* A hash of the contents of the kernel memory, independent of the
    addresses of its regions, the same in replays: the regions are taken in
    the order of their serials, and the words that point into a region are
-   replaced by its serial and their offset in it. The other words that
-   point into the memory mappings of the process are taken as pointers to
-   the objects of the outside, and ignored (without /proc/self/maps, the
-   words between the lowest and the highest region). */
-struct mapping { uintptr_t start, end; };
-
-static size_t read_mappings(struct mapping **out)
+   replaced by its serial and their offset in it. The other words between
+   the lowest and the highest memory mapping of the user space are taken
+   as pointers to the objects of the outside, and ignored: whether they
+   are mapped depends on the history of the outside, which a backtrack
+   does not undo (without /proc/self/maps, the words between the lowest
+   and the highest region). */
+static int address_span(uintptr_t *lo, uintptr_t *hi)
 {
   FILE *f = fopen("/proc/self/maps", "r");
   if (!f) return 0;
-  struct mapping *m = NULL;
-  size_t n = 0, cap = 0;
   unsigned long start, end;
   char line[512];
-  int heap = 0;
+  int found = 0;
   while (fgets(line, sizeof line, f))
-    if (sscanf(line, "%lx-%lx", &start, &end) == 2) {
-      /* the heap of brk grows and shrinks with the history of the
-         allocations, which a backtrack does not undo: the gap above it
-         counts as mapped, so that a dangling pointer there is taken as
-         foreign whatever that history */
-      if (heap) m[n - 1].end = start;
-      heap = strstr(line, "[heap]") != NULL;
-      if (n == cap) m = xrealloc(m, (cap = 2 * cap + 64) * sizeof *m);
-      m[n++] = (struct mapping){ start, end };
+    if (sscanf(line, "%lx-%lx", &start, &end) == 2 && end <= (1ul << 47)) {
+      if (!found || start < *lo) *lo = start;
+      if (!found || end > *hi) *hi = end;
+      found = 1;
     }
   fclose(f);
-  *out = m;
-  return n;
-}
-
-/* whether [w] is in one of the [n] mappings, sorted */
-static int mapped(const struct mapping *m, size_t n, uintptr_t w)
-{
-  size_t lo = 0, hi = n;
-  while (lo < hi) {
-    size_t mid = (lo + hi) / 2;
-    if (w < m[mid].start) hi = mid;
-    else if (w >= m[mid].end) lo = mid + 1;
-    else return 1;
-  }
-  return 0;
+  return found;
 }
 
 static int by_serial(const void *a, const void *b)
@@ -708,7 +829,7 @@ static int by_serial(const void *a, const void *b)
   return x < y ? -1 : x > y;
 }
 
-unsigned long long kernel_trail_hash(void)
+static unsigned long long hash_regions(FILE *out)
 {
   size_t *ids = malloc((region_count + 1) * sizeof *ids), n = 0;
   if (!ids) fail("out of memory");
@@ -721,19 +842,15 @@ unsigned long long kernel_trail_hash(void)
       if (!regions[i].freed && !regions[i].transient) ids[n++] = i;
     }
   qsort(ids, n, sizeof *ids, by_serial);
-  struct mapping *maps = NULL;
-  size_t map_count = read_mappings(&maps);
-  if (map_count == 0) {
-    maps = xrealloc(NULL, sizeof *maps);
-    maps[0] = (struct mapping){ lo, hi };
-    map_count = 1;
-  }
+  address_span(&lo, &hi);
   uint64_t h = 1469598103934665603ull;
 #define MIX(x) (h = (h ^ (uint64_t)(x)) * 1099511628211ull, h ^= h >> 29)
   for (size_t k = 0; k < n; k++) {
     const struct region *r = &regions[ids[k]];
     const unsigned char *p = (const unsigned char *)r->start;
     size_t len = r->end - r->start;
+    uint64_t outer = h;
+    h = 1469598103934665603ull;
     MIX(len);
     /* the dead elements of the stacks are skipped */
     for (size_t s = 0; s < stack_count; s++) {
@@ -746,7 +863,7 @@ unsigned long long kernel_trail_hash(void)
       uint64_t w;
       memcpy(&w, p + j, 8);
       size_t i;
-      if (w < maps[0].start || w >= maps[map_count - 1].end || !mapped(maps, map_count, w))
+      if (w < lo || w >= hi)
         MIX(w);
       else if ((i = find(w)) != SIZE_MAX) {
         MIX(0x9e3779b97f4a7c15ull ^ regions[i].serial);
@@ -756,12 +873,36 @@ unsigned long long kernel_trail_hash(void)
     }
     for (; j < len; j++)
       MIX(p[j]);
+    uint64_t rh = h;
+    h = outer;
+    MIX(rh);
+    if (out) {
+      fprintf(out, "%llu %#lx %zu %016llx", (unsigned long long)r->serial,
+              (unsigned long)r->start, (size_t)(r->end - r->start), (unsigned long long)rh);
+      /* the targets of the words of the small regions */
+      for (size_t j = 0; len <= 64 && j + 8 <= len; j += 8) {
+        uint64_t w;
+        memcpy(&w, p + j, 8);
+        size_t i;
+        if (w < lo || w >= hi)
+          fprintf(out, " %llx", (unsigned long long)w);
+        else if ((i = find(w)) != SIZE_MAX)
+          fprintf(out, " ->%llu+%llu", (unsigned long long)regions[i].serial,
+                  (unsigned long long)(w - regions[i].start));
+        else
+          fprintf(out, " ->foreign");
+      }
+      fputc('\n', out);
+    }
   }
 #undef MIX
-  free(maps);
   free(ids);
   return h;
 }
+
+unsigned long long kernel_trail_hash(void) { return hash_regions(NULL); }
+
+void kernel_trail_dump(FILE *out) { hash_regions(out); }
 
 /* Allocation */
 
@@ -778,25 +919,32 @@ static void *allocated(void *p, size_t n)
 
 void *kernel_trail_malloc(size_t n)
 {
+  if (arena) return arena_alloc(n);
   /* zeroed, so that the hash does not depend on the previous contents */
   return allocated(calloc(1, n ? n : 1), n);
 }
 
 void *kernel_trail_calloc(size_t k, size_t n)
 {
+  if (n && k > SIZE_MAX / n) return NULL;
+  if (arena) return arena_alloc(k * n);
   return allocated(calloc(k ? k : 1, n ? n : 1), k * n);
 }
 
 void kernel_trail_free(void *p)
 {
   if (!p) return;
+  size_t i = block(p);
+  if (in_arena(p)) {
+    if (i == SIZE_MAX || regions[i].freed) fail("free of a block of the arena not allocated");
+    arena_free(p, i);
+    return;
+  }
   if (depth > 0) {
-    size_t i = block(p);
     if (i != SIZE_MAX) regions[i].freed = 1;
     push(FREE, p, 0);
     return;
   }
-  size_t i = block(p);
   if (i != SIZE_MAX) remove_region(i);
   free(p);
 }
@@ -805,12 +953,15 @@ void *kernel_trail_realloc(void *p, size_t n)
 {
   if (!p) return kernel_trail_malloc(n);
   size_t i = block(p);
-  if (depth == 0) {
+  if (!arena) {
     if (i != SIZE_MAX) remove_region(i);
     return allocated(realloc(p, n ? n : 1), n);
   }
-  if (i == SIZE_MAX) fail("realloc of a block not allocated by the kernel");
-  size_t old = regions[i].end - regions[i].start;
+  /* a block of the outside, from the C library's allocator */
+  size_t old = i == SIZE_MAX ? malloc_usable_size(p) : regions[i].end - regions[i].start;
+  size_t size;
+  if (in_arena(p) && size_class(n, &size) == size_class(old, &size))
+    return p;
   void *q = kernel_trail_malloc(n);
   if (q) {
     memcpy(q, p, old < n ? old : n);
@@ -839,6 +990,15 @@ void *kernel_trail_give(void *p)
 {
   size_t i = p ? block(p) : SIZE_MAX;
   if (i == SIZE_MAX) return p;
+  if (in_arena(p)) {
+    /* the outside frees it with the C library: it gets a copy */
+    size_t n = regions[i].end - regions[i].start;
+    void *q = malloc(n ? n : 1);
+    if (!q) fail("out of memory");
+    memcpy(q, p, n);
+    kernel_trail_free(p);
+    return q;
+  }
   size_t born = regions[i].born;
   if (born != SIZE_MAX && born < length && trail[born].kind == ALLOC && trail[born].addr == p)
     trail[born].kind = GIVEN;
@@ -880,6 +1040,11 @@ void *kernel_trail_memmove(void *d, const void *s, size_t n)
 void *kernel_trail_memset(void *d, int c, size_t n)
 {
   return memset(kernel_trail_store(d, n), c, n);
+}
+
+void kernel_trail_qsort(void *base, size_t n, size_t size, int (*cmp)(const void *, const void *))
+{
+  qsort(kernel_trail_store(base, n * size), n, size, cmp);
 }
 
 char *kernel_trail_strcpy(char *d, const char *s)

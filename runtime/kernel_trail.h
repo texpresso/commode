@@ -10,6 +10,7 @@
 #define KERNEL_TRAIL_H
 
 #include <stddef.h>
+#include <stdio.h>
 
 /* For the outside of the kernel */
 
@@ -34,6 +35,13 @@ void kernel_trail_request_stop(void);
 
 /* Whether the last kernel call was interrupted */
 int kernel_trail_interrupted(void);
+
+/* End the running kernel call, which returns from its entry point as when
+   interrupted: for the calls of exit in the kernel, by its primitive.
+   Exits with [status] when no kernel call is running. */
+_Noreturn void kernel_trail_exit(int status);
+/* Whether the last kernel call ended by kernel_trail_exit, and its status */
+int kernel_trail_exited(int *status);
 
 /* Resumption (boundary -resume FUNC:LABEL): the kernel yields at LABEL,
    its entry point returns with the kernel suspended; calling the entry
@@ -62,6 +70,9 @@ void kernel_trail_attach(const struct kernel_trail_outside *o);
 
 /* A hash of the memory of the kernel, to check backtracking */
 unsigned long long kernel_trail_hash(void);
+/* The regions of the kernel, one per line: serial, address, length and a
+   hash of the contents */
+void kernel_trail_dump(FILE *out);
 
 /* Statistics: entries in the trail, and words logged since the start */
 size_t kernel_trail_length(void);
@@ -109,7 +120,8 @@ void *kernel_trail_store_elt(void *p, size_t n, void *cache, size_t elt);
 typedef void (*kernel_trail_thunk)(unsigned long, unsigned long, unsigned long, unsigned long);
 void kernel_trail_defer(kernel_trail_thunk f, unsigned long a0, unsigned long a1,
                         unsigned long a2, unsigned long a3);
-/* The block [p] leaves the kernel, given to a primitive */
+/* The block [p] leaves the kernel, given to a primitive: returns the
+   pointer to pass it, a copy from the C library for a block of the arena */
 void *kernel_trail_give(void *p);
 
 #endif

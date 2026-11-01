@@ -32,11 +32,16 @@ static char *xstrdup(const char *s)
 }
 
 /* The contents of a file: read from disk, which never changes, or written,
-   only appended to */
+   at the position of its handle: overwritten bytes are kept in the undo
+   log while a checkpoint is live */
 struct node {
   char *path;
   unsigned char *data;
   size_t size, cap;
+  /* the number of overwrites, for the hash, and whether there were some
+     since the last commit */
+  size_t overwrites;
+  int dirty;
   time_t mtime;
   /* for the hash: of the path for the files of the disk, the creation
      index for the written ones */
@@ -133,11 +138,29 @@ static struct handle *virtual(FILE *f)
   return h && h->magic == MAGIC ? h : NULL;
 }
 
+/* Paths are compared without their leading ./ */
+static const char *relative(const char *p)
+{
+  while (p[0] == '.' && p[1] == '/')
+    for (p += 2; *p == '/'; p++) ;
+  return p;
+}
+
+static int same_path(const char *a, const char *b)
+{
+  return strcmp(relative(a), relative(b)) == 0;
+}
+
 static struct binding *binding_of(const char *path)
 {
   for (size_t i = 0; i < binding_count; i++)
-    if (strcmp(bindings[i].path, path) == 0) return &bindings[i];
+    if (same_path(bindings[i].path, path)) return &bindings[i];
   return NULL;
+}
+
+int kernel_io_written(const char *path)
+{
+  return binding_of(path) != NULL;
 }
 
 /* The contents of [path]: written, or read from disk */
@@ -146,7 +169,7 @@ static struct node *contents(const char *path)
   struct binding *b = binding_of(path);
   if (b) return b->node;
   for (size_t i = 0; i < disk_count; i++)
-    if (strcmp(disk[i]->path, path) == 0) return disk[i];
+    if (same_path(disk[i]->path, path)) return disk[i];
   FILE *f = fopen(path, "rb");
   if (!f) return NULL;
   struct stat st;
@@ -191,6 +214,16 @@ static struct node *create(const char *path)
   return n;
 }
 
+/* The bytes overwritten while a checkpoint is live, restored by the
+   backtracks */
+struct undo {
+  struct node *node;
+  size_t offset, len;
+  unsigned char *old;
+};
+static struct undo *undos;
+static size_t undo_count;
+
 static void append(struct node *n, const void *data, size_t len)
 {
   if (n->size + len > n->cap) {
@@ -199,6 +232,32 @@ static void append(struct node *n, const void *data, size_t len)
   }
   memcpy(n->data + n->size, data, len);
   n->size += len;
+}
+
+/* Write at the position of [h] */
+static void put(struct handle *h, const void *data, size_t len)
+{
+  struct node *n = h->node;
+  if (h == &terminal || h->pos == n->size) {
+    append(n, data, len);
+    h->pos = n->size;
+    return;
+  }
+  size_t over = n->size - h->pos < len ? n->size - h->pos : len;
+  if (kernel_trail_depth() > 0) {
+    unsigned char *old = xrealloc(NULL, over);
+    memcpy(old, n->data + h->pos, over);
+    undos = xrealloc(undos, (undo_count + 1) * sizeof *undos);
+    undos[undo_count++] = (struct undo){ n, h->pos, over, old };
+  }
+  memcpy(n->data + h->pos, data, over);
+  n->overwrites++;
+  n->dirty = 1;
+  h->pos += over;
+  if (over < len) {
+    append(n, (const char *)data + over, len - over);
+    h->pos = n->size;
+  }
 }
 
 /* Streams */
@@ -218,10 +277,43 @@ FILE *kernel_io_fopen(const char *path, const char *mode)
     struct node *old = contents(path);
     struct node *n = create(path);
     if (old) append(n, old->data, old->size);
-    return (FILE *)new_handle(n, 1);
+    struct handle *h = new_handle(n, 1);
+    h->pos = n->size;
+    return (FILE *)h;
   }
   fail("unsupported mode of fopen: ", mode);
   return NULL;
+}
+
+int kernel_io_fd_data(int fd, const unsigned char **data, size_t *size, size_t *pos)
+{
+  if (fd < FD_BASE || (size_t)(fd - FD_BASE) >= handle_count) return 0;
+  struct handle *h = handles[fd - FD_BASE];
+  *data = h->node->data;
+  *size = h->node->size;
+  *pos = h->pos;
+  return 1;
+}
+
+/* Virtual handles have no buffer */
+int kernel_io_setvbuf(FILE *f, char *buf, int mode, size_t n)
+{
+  return virtual(f) ? 0 : setvbuf(f, buf, mode, n);
+}
+
+/* The kernel runs in one thread */
+void kernel_io_flockfile(FILE *f) { if (!virtual(f)) flockfile(f); }
+void kernel_io_funlockfile(FILE *f) { if (!virtual(f)) funlockfile(f); }
+
+/* The stream of a virtual handle is closed and a new one returned */
+FILE *kernel_io_freopen(const char *path, const char *mode, FILE *f)
+{
+  struct handle *h = virtual(f);
+  if (!h) return freopen(path, mode, f);
+  if (!path) fail("unsupported freopen without a path", NULL);
+  if (h == &terminal) fail("unsupported freopen of the terminal", NULL);
+  kernel_io_fclose(f);
+  return kernel_io_fopen(path, mode);
 }
 
 int kernel_io_fclose(FILE *f)
@@ -258,7 +350,7 @@ size_t kernel_io_fwrite(const void *data, size_t size, size_t n, FILE *f)
   struct handle *h = virtual(f);
   if (!h) return fwrite(data, size, n, f);
   if (!h->writable || !h->open) fail("writing to a stream not open for writing", NULL);
-  append(h->node, data, size * n);
+  put(h, data, size * n);
   if (h == &terminal && kernel_trail_depth() == 0) {
     /* no checkpoint can revert it */
     fwrite(terminal.node->data + terminal_committed, 1,
@@ -391,12 +483,13 @@ int kernel_io_fseeko(FILE *f, off_t offset, int whence)
 {
   struct handle *h = virtual(f);
   if (!h) return fseeko(f, offset, whence);
-  if (h->writable) {
+  if (h == &terminal) {
     errno = ESPIPE;
     return -1;
   }
   off_t base = whence == SEEK_SET ? 0 : whence == SEEK_CUR ? (off_t)h->pos : (off_t)h->node->size;
-  if (base + offset < 0) {
+  /* written files have no holes */
+  if (base + offset < 0 || (h->writable && base + offset > (off_t)h->node->size)) {
     errno = EINVAL;
     return -1;
   }
@@ -411,7 +504,7 @@ off_t kernel_io_ftello(FILE *f)
 {
   struct handle *h = virtual(f);
   if (!h) return ftello(f);
-  return h->writable ? (off_t)h->node->size : (off_t)h->pos;
+  return h == &terminal ? (off_t)h->node->size : (off_t)h->pos;
 }
 
 long kernel_io_ftell(FILE *f) { return kernel_io_ftello(f); }
@@ -518,8 +611,10 @@ int kernel_io_commit(void)
   }
   for (size_t i = 0; i < binding_count; i++) {
     struct node *n = bindings[i].node;
-    if (i < committed_count && committed[i].node == n && committed_sizes[i] == n->size)
+    if (i < committed_count && committed[i].node == n && committed_sizes[i] == n->size
+        && !n->dirty)
       continue;
+    n->dirty = 0;
     FILE *f = fopen(n->path, "wb");
     if (!f || fwrite(n->data, 1, n->size, f) != n->size) status = -1;
     if (f && fclose(f) != 0) status = -1;
@@ -541,7 +636,10 @@ unsigned long long kernel_io_hash(void)
   init();
   uint64_t h = 1469598103934665603ull;
 #define MIX(x) (h = ((h ^ (uint64_t)(x)) * 1099511628211ull), h ^= h >> 29)
-  for (size_t i = 0; i < node_count; i++) MIX(nodes[i]->size);
+  for (size_t i = 0; i < node_count; i++) {
+    MIX(nodes[i]->size);
+    MIX(nodes[i]->overwrites);
+  }
   for (size_t i = 0; i < handle_count; i++) {
     MIX(handles[i]->node->id);
     MIX(handles[i]->pos);
@@ -569,7 +667,7 @@ void kernel_io_dump(FILE *out)
 /* Checkpoints */
 
 struct saved {
-  size_t node_count, handle_count, binding_count;
+  size_t node_count, handle_count, binding_count, undo_count;
   size_t *sizes;
   struct { size_t pos; int open, eof; } *handles;
   struct binding *bindings;
@@ -583,6 +681,7 @@ static void *save(void)
   s->node_count = node_count;
   s->handle_count = handle_count;
   s->binding_count = binding_count;
+  s->undo_count = undo_count;
   s->sizes = xrealloc(NULL, node_count * sizeof *s->sizes);
   for (size_t i = 0; i < node_count; i++) s->sizes[i] = nodes[i]->size;
   s->handles = xrealloc(NULL, handle_count * sizeof *s->handles);
@@ -599,6 +698,13 @@ static void *save(void)
 static void restore(void *p)
 {
   struct saved *s = p;
+  while (undo_count > s->undo_count) {
+    struct undo *u = &undos[--undo_count];
+    memcpy(u->node->data + u->offset, u->old, u->len);
+    u->node->overwrites--;
+    u->node->dirty = 1;
+    free(u->old);
+  }
   for (size_t i = s->handle_count; i < handle_count; i++) {
     handles[i]->magic = 0;
     free(handles[i]);
@@ -630,7 +736,12 @@ static void release(void *p)
   free(s);
 }
 
-static void settled(void) { kernel_io_commit(); }
+static void settled(void)
+{
+  for (size_t i = 0; i < undo_count; i++) free(undos[i].old);
+  undo_count = 0;
+  kernel_io_commit();
+}
 
 void kernel_io_attach(void)
 {

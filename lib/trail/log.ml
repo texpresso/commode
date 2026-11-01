@@ -55,7 +55,11 @@
      elements of index TOP and above, TOP an integer variable of the
      kernel, are dead wherever a checkpoint can be taken (between the
      kernel calls and at the polls): the first store into one of them
-     after a checkpoint is not logged, and the hash skips them.
+     after a checkpoint is not logged, and the hash skips them;
+   - [alias PRIM F]: the calls of the primitive PRIM in the kernel are
+     calls of F, with the same type: for the allocators of a library
+     outside the kernel (xmalloc for malloc), so that the blocks of the
+     kernel are allocated by the runtime.
    By default, the pointee of a pointer parameter is logged, if it is
    complete and not a buffer (char or void). *)
 
@@ -68,7 +72,7 @@ let is_runtime name =
 
 let redirected = [
   "malloc"; "calloc"; "realloc"; "free"; "strdup"; "strndup";
-  "memcpy"; "memmove"; "memset"; "strcpy"; "strncpy"; "strcat"; "strncat";
+  "memcpy"; "memmove"; "memset"; "qsort"; "strcpy"; "strncpy"; "strcat"; "strncat";
   "sprintf"; "snprintf"; "vsprintf"; "vsnprintf"; "strftime";
 ]
 
@@ -77,13 +81,13 @@ let redirected = [
    behavior there *)
 let io_functions =
   List.map (fun f -> f, f) [
-    "fopen"; "fclose"; "fread"; "fwrite"; "fgetc"; "getc"; "ungetc"; "fgets";
+    "fopen"; "freopen"; "fclose"; "flockfile"; "funlockfile"; "setvbuf"; "fread"; "fwrite"; "fgetc"; "getc"; "ungetc"; "fgets";
     "fputc"; "putc"; "putchar"; "fputs"; "puts"; "vfprintf"; "fprintf";
     "vprintf"; "printf"; "fflush"; "fseek"; "fseeko"; "ftell"; "ftello";
     "rewind"; "feof"; "ferror"; "clearerr"; "fileno"; "fstat"; "fstat64";
     "gettimeofday"; "time"; "clock_gettime";
   ] @ [
-    "fopen64", "fopen"; "fseeko64", "fseeko"; "ftello64", "ftello";
+    "fopen64", "fopen"; "freopen64", "freopen"; "fseeko64", "fseeko"; "ftello64", "ftello";
     "getc_unlocked", "getc"; "fgetc_unlocked", "fgetc"; "putc_unlocked", "putc";
     "fputc_unlocked", "fputc"; "putchar_unlocked", "putchar";
     "fread_unlocked", "fread"; "fwrite_unlocked", "fwrite"; "fputs_unlocked", "fputs";
@@ -122,9 +126,11 @@ let redirect names (p : program) =
 let redirect_io p =
   redirect (List.map (fun (f, g) -> f, io_prefix ^ g) io_functions) p
 
-(* Redirect the calls of the kernel to the runtime, before the analysis;
-   with [io], its I/O too *)
-let prepare ?(io = false) (p : program) =
+(* Redirect the calls of the kernel to the runtime, before the analysis,
+   after renaming the functions of [aliases] (the allocators of a library,
+   to those of the C library); with [io], its I/O too *)
+let prepare ?(io = false) ?(aliases = []) (p : program) =
+  let p = if aliases = [] then p else redirect aliases p in
   let p = redirect (List.map (fun f -> f, prefix ^ f) redirected) p in
   if io then redirect_io p else p
 
@@ -155,15 +161,17 @@ type annotations = {
   stacks : (string * string) list;
   (* the primitives whose calls are deferred while a checkpoint is live *)
   deferred : string list;
+  (* the primitives called as others, by name *)
+  aliases : (string * string) list;
 }
 
 let no_annotations =
   { prims = []; arrays = []; snapshots = []; snapshot_up_to = 0; transients = []; stacks = [];
-    deferred = [] }
+    deferred = []; aliases = [] }
 
 let parse_annotations path =
   let l = ref [] and arrays = ref [] and snapshots = ref [] and up_to = ref 0
-  and deferred = ref [] and transients = ref [] and stacks = ref [] in
+  and deferred = ref [] and transients = ref [] and stacks = ref [] and aliases = ref [] in
   let add prim action params = List.iter (fun p -> l := (prim, p, action) :: !l) params in
   In_channel.with_open_text path In_channel.input_lines
   |> List.iteri (fun i line ->
@@ -182,6 +190,7 @@ let parse_annotations path =
         arrays := var :: !arrays
       | "transient" :: (_ :: _ as vars) -> transients := List.rev_append vars !transients
       | "deferred" :: (_ :: _ as prims) -> deferred := List.rev_append prims !deferred
+      | ["alias"; prim; f] -> aliases := (prim, f) :: !aliases
       | ["writes"; prim; param; size] ->
         let size = match int_of_string_opt size with
           | Some n -> Bytes n
@@ -191,7 +200,7 @@ let parse_annotations path =
       | _ -> failwith (Printf.sprintf "%s:%d: invalid annotation" path (i + 1)));
   { prims = List.rev !l; arrays = List.rev !arrays; snapshots = List.rev !snapshots;
     snapshot_up_to = !up_to; transients = List.rev !transients; stacks = List.rev !stacks;
-    deferred = List.rev !deferred }
+    deferred = List.rev !deferred; aliases = List.rev !aliases }
 
 type resolved_size = R_bytes of int | R_arg of int | R_string
 

@@ -12,6 +12,8 @@ outside.c, which implements the primitive note.
   kernel_io_fgets
   kernel_io_fopen
   kernel_io_fprintf
+  kernel_io_fseek
+  kernel_io_ftell
   kernel_io_printf
   kernel_io_time
   $ commode -cc-system-dirs gcc -io outside.c -o outside-io.c
@@ -37,6 +39,7 @@ prints directly.
   copied 5
   released, out.txt on disk: 1
   $ cat out.txt notes.txt
+  copied 05 lines
   start at 1700000000
   1: one
   2: two

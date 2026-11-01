@@ -97,3 +97,41 @@ with the same state, and runs it to the end again. loop returns 0 + 1 +
   5 suspensions
   backtracked: suspended 1, same state 1
   done again: 145, out 0 6 21 45
+
+The other callers of a function of the chain, here through its address
+and recursively, call a copy without the resume points; the chain goes
+through the caller that reaches an entry point.
+
+  $ cd copies
+  $ boundary -entry job -entry hooked -report report.txt -header prims.h -defaults prims.c -interface kernel.h -trail entries.c -resume loop:step -out-dir out kernel.c
+  $ tail -2 report.txt
+  Resumable at loop:step, through job -> loop
+  Copies for the other callers: loop__plain
+  $ grep -n 'loop' out/kernel.c | grep -v kernel_trail_log
+  54:static unsigned int kernel_trail_stamps__loop__i[2];
+  55:static unsigned int kernel_trail_stamps__loop__n[2];
+  56:static unsigned int kernel_trail_stamps__loop__result[2];
+  57:static unsigned int kernel_trail_stamps__loop__sum[2];
+  63:static int loop__plain(int n);
+  64:static int loop__n;
+  65:static int loop__i;
+  66:static int loop__sum;
+  67:static int loop__result;
+  68:static int loop(int n)
+  86:        return loop__result;
+  89:      if (loop__i < loop__n)
+  96:    if (loop__n > 100)
+  97:      return loop__plain(loop__n - 100);
+  98:    return loop__sum;
+  101:static int loop__plain(int n)
+  113:    return loop__plain(n - 100);
+  118:  return loop__plain(n) + 1;
+  150:  kernel_trail_region_stamped((void *)&loop__i, 4UL, kernel_trail_stamps__loop__i);
+  151:  kernel_trail_region_stamped((void *)&loop__n, 4UL, kernel_trail_stamps__loop__n);
+  152:  kernel_trail_region_stamped((void *)&loop__result, 4UL, kernel_trail_stamps__loop__result);
+  153:  kernel_trail_region_stamped((void *)&loop__sum, 4UL, kernel_trail_stamps__loop__sum);
+  $ for f in out/kernel.c entries.c prims.c ../$R/kernel_trail.c driver.c; do gcc -std=gnu11 -Wall -Werror -fno-stack-protector -I ../$R -I . -c $f -o $(basename $f .c).o || exit 1; done
+  $ gcc kernel.o entries.o prims.o kernel_trail.o driver.o -o run && ./run
+  job: 45, 5 suspensions
+  hooked: 46, suspended 0
+  job: 45, 56 suspensions

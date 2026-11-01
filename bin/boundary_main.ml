@@ -84,12 +84,15 @@ let () =
     (prerr_endline "boundary: -defaults needs -header"; exit 2);
   if !trail <> None && !interface = None then
     (prerr_endline "boundary: -trail needs -interface"; exit 2);
+  let annotations = Option.map Trail.Log.parse_annotations !annotations in
+  let aliases = match annotations with Some a -> a.aliases | None -> [] in
   let names_by_path = Boundary.unit_names (List.map fst (!kernel @ !outside)) in
   let unit ~kernel (path, flags) =
     let name = List.assoc path names_by_path in
     let program = elaborate ~flags path in
     let program =
-      if kernel && !trail <> None then Trail.Log.prepare ~io:!io program else program in
+      if kernel && !trail <> None then Trail.Log.prepare ~io:!io ~aliases program
+      else program in
     { Boundary.path; name; program; kernel } in
   let tus = List.rev_map (unit ~kernel:true) !kernel
             @ List.rev_map (unit ~kernel:false) !outside in
@@ -97,18 +100,18 @@ let () =
     (prerr_endline "boundary: -io needs -trail"; exit 2);
   if !resume <> None && !trail = None then
     (prerr_endline "boundary: -resume needs -trail"; exit 2);
-  let chain, tus = match !resume with
-    | None -> [], tus
+  let (chain, copies), tus = match !resume with
+    | None -> ([], []), tus
     | Some r ->
       let func, label = match String.split_on_char ':' r with
         | [f; l] -> f, l
         | _ -> prerr_endline "boundary: -resume FUNC:LABEL"; exit 2 in
       let kernel = List.filter (fun (tu : Boundary.tu) -> tu.kernel) tus in
-      let chain, programs =
-        Trail.Resume.transform ~func ~label
+      let chain, copies, programs =
+        Trail.Resume.transform ~entries:!entries ~func ~label
           (List.map (fun (tu : Boundary.tu) -> tu.program) kernel) in
       let programs = ref programs in
-      chain, List.map (fun (tu : Boundary.tu) ->
+      (chain, copies), List.map (fun (tu : Boundary.tu) ->
           if tu.kernel then begin
             let p = List.hd !programs in
             programs := List.tl !programs;
@@ -122,7 +125,6 @@ let () =
         (Printf.eprintf "boundary: -poll %s: not a function of the kernel\n" f; exit 2))
     !polls;
   let names = !names in
-  let annotations = Option.map Trail.Log.parse_annotations !annotations in
   Option.iter (fun a ->
       ignore (Trail.Log.resolve t a);
       ignore (Trail.Log.resolve_arrays t a);
@@ -138,7 +140,9 @@ let () =
         if !trail <> None then Trail.Log.report ?annotations oc t;
         if chain <> [] then
           Printf.fprintf oc "\nResumable at %s, through %s\n" (Option.get !resume)
-            (String.concat " -> " chain))
+            (String.concat " -> " chain);
+        if copies <> [] then
+          Printf.fprintf oc "Copies for the other callers: %s\n" (String.concat ", " copies))
   end;
   Option.iter (fun f ->
       with_out f (fun oc -> Boundary.prims_header names ~guard:(guard f) oc t)) !header;

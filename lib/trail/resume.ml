@@ -7,7 +7,10 @@
 
    The chain of functions from the entry point to FUNC is found by walking
    up the call graph: each function of the chain must have a single call
-   site, in the next one up, and the topmost one is the entry point. Then:
+   site, in the next one up, and the topmost one is an entry point. The
+   other call sites of a function of the chain, and its address, go to a
+   copy without the resume points, NAME__plain, when the chain goes
+   through only one of its callers. Then:
    - at LABEL, if the runtime says it is time to yield, the kernel is
      marked suspended and FUNC returns; each function of the chain returns
      right after its call to the next one when the kernel is suspended;
@@ -97,24 +100,54 @@ let find_function programs name =
   | [] -> fail "no function '%s' in the kernel" name
   | _ -> fail "several functions '%s'" name
 
-(* The chain from the entry point down to [f] *)
-let chain programs f =
+let same_caller a b = a.unit = b.unit && a.var == b.var
+
+(* The chain from the entry point down to [f], and the functions of the
+   chain that are also called from elsewhere, or whose address is taken:
+   when a function has several callers, the chain goes through the only
+   one from which it reaches an entry point *)
+let chain ~entries programs f =
   let sites = call_sites programs in
   let rec up f acc =
     let l = Option.value (Hashtbl.find_opt sites (key f.unit f.var)) ~default:[] in
     (* a call is also a reference to the function *)
     let calls = List.filter snd l in
-    if List.length l > 2 * List.length calls then
-      fail "the address of '%s' is taken" f.name;
-    match calls with
-    | [] -> f :: acc
-    | [(caller, _)] ->
-      if List.exists (fun g -> g.unit = caller.unit && g.var == caller.var) (f :: acc) then
-        fail "'%s' is recursive" caller.name;
-      up caller (f :: acc)
-    | _ -> fail "'%s' has several call sites" f.name
+    let referenced = List.length l > 2 * List.length calls in
+    let callers = List.fold_left (fun cs (c, _) ->
+        if List.exists (same_caller c) cs then cs else cs @ [c]) [] calls in
+    let through c =
+      let n = List.length (List.filter (fun (c', _) -> same_caller c c') calls) in
+      if n > 1 then fail "'%s' has several call sites in '%s'" f.name c.name;
+      let chain, cloned = up c (f :: acc) in
+      chain, if referenced || List.length callers > 1 then f :: cloned else cloned
+    in
+    match callers with
+    | [] when referenced -> fail "the address of '%s' is taken" f.name
+    (* without a list, the entry points are the external functions *)
+    | [] when not (Boundary.is_external f.var && (entries = [] || List.mem f.name entries)) ->
+      fail "'%s' is not called, and not an entry point" f.name
+    | [] -> f :: acc, []
+    | [c] ->
+      if List.exists (same_caller c) (f :: acc) then fail "'%s' is recursive" c.name;
+      through c
+    | _ ->
+      (* the recursive calls go to the copy *)
+      let callers = List.filter (fun c -> not (List.exists (same_caller c) (f :: acc))) callers in
+      match List.filter_map (fun c ->
+          try Some (c, through c) with Failure _ -> None) callers with
+      | [(_, r)] -> r
+      | [] -> fail "'%s' is reached from no entry point through its callers, %s" f.name
+                (String.concat ", " (List.map (fun c -> c.name) callers))
+      | l -> fail "'%s' is reached from the entry points through several callers, %s" f.name
+               (String.concat ", " (List.map (fun (c, _) -> c.name) l))
   in
-  up f []
+  let chain, cloned = up f [] in
+  (* the copies call the copies of the functions below them *)
+  let rec below = function
+    | g :: rest when List.exists (same_caller g) cloned -> g :: rest
+    | _ :: rest -> below rest
+    | [] -> [] in
+  chain, below chain
 
 (* Statements *)
 
@@ -336,10 +369,48 @@ let transform_fn ~label ~next (d : decl) =
     decls, D_func { fd with body }
   | _ -> assert false
 
+(* The copy of a function of the chain, for its other callers: the same
+   function, without the resume points *)
+let copy_name name = name ^ "__plain"
+
+let copy_fn v' (d : decl) = match d with
+  | D_func ({var; params; body; _} as fd) ->
+    let rec statics s = match s with
+      | S_decl ds -> List.exists (function D_var {storage = Static; _} -> true | _ -> false) ds
+      | S_block ss -> List.exists statics ss
+      | S_if (_, a, b) -> statics a || Option.fold ~none:false ~some:statics b
+      | S_while (_, b) | S_do (b, _) | S_switch (_, b) | S_case (_, b) | S_default b
+      | S_label (_, b) | S_case_range (_, _, b) -> statics b
+      | S_for {init; body; _} -> statics init || statics body
+      | _ -> false in
+    if statics body then fail "cannot copy '%s', which has static locals" var.v_name;
+    let fresh = List.map (fun p -> p, { p with v_id = fresh_id () }) params in
+    let body = Typing.Rewrite.stmt (fun e -> match e.e with
+        | Var v -> (match List.assq_opt v fresh with
+            | Some p' -> { e with e = Var p' }
+            | None -> e)
+        | _ -> e) body in
+    D_func { fd with var = v'; params = List.map snd fresh; body }
+  | _ -> assert false
+
 (* Make the kernel resumable at [func]:[label] *)
-let transform ~func ~label (programs : program list) =
+let transform ~entries ~func ~label (programs : program list) =
   let f = find_function programs func in
-  let chain = chain programs f in
+  let chain, cloned = chain ~entries programs f in
+  (* the copies, by key *)
+  let copies = Hashtbl.create 7 in
+  List.iter (fun g ->
+      Hashtbl.replace copies (key g.unit g.var)
+        { g.var with v_name = copy_name g.name; v_id = fresh_id () })
+    cloned;
+  let copy unit v = Hashtbl.find_opt copies (key unit v) in
+  (* the references to the functions of [cloned], but [keep], go to their
+     copies *)
+  let redirect ?keep unit d = Typing.Rewrite.decl (fun e -> match e.e with
+      | Var v when Ty.is_function v.v_ty
+                   && not (match keep with Some k -> same_fn k.var v | None -> false) ->
+        (match copy unit v with Some v' -> { e with e = Var v' } | None -> e)
+      | _ -> e) d in
   let next_of = Hashtbl.create 7 in
   let rec link = function
     | a :: (b :: _ as rest) -> Hashtbl.replace next_of (a.unit, a.var.v_id) b; link rest
@@ -354,9 +425,20 @@ let transform ~func ~label (programs : program list) =
             when List.exists (fun g -> g.unit = unit && g.var == var) chain ->
             changed := true;
             let next = Hashtbl.find_opt next_of (unit, var.v_id) in
-            let decls, d = transform_fn ~label ~next d in
-            decls @ [d]
-          | d -> [d]) p in
+            let proto, copied = match copy unit var with
+              | Some v' ->
+                let storage = if v'.v_storage = Static then Static else Extern in
+                [D_var {var = v'; storage; spec = no_spec; ty = v'.v_ty; init = None}],
+                [copy_fn v' (redirect unit d)]
+              | None -> [], [] in
+            let decls, d = transform_fn ~label ~next (redirect ?keep:next unit d) in
+            proto @ decls @ [d] @ copied
+          | D_var ({var; _} as dv) when Ty.is_function var.v_ty ->
+            (* the declarations of the copies follow those of the functions *)
+            [redirect unit d] @ (match copy unit var with
+                | Some v' -> [D_var { dv with var = v' }]
+                | None -> [])
+          | d -> [redirect unit d]) p in
       if !changed then runtime @ p else p)
       programs in
-  List.map (fun g -> g.name) chain, programs
+  List.map (fun g -> g.name) chain, List.map (fun g -> copy_name g.name) cloned, programs
