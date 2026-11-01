@@ -118,6 +118,7 @@ let () =
       ignore (Trail.Log.resolve_arrays t a);
       ignore (Trail.Log.resolve_snapshots t a);
       ignore (Trail.Log.resolve_transients t a);
+      ignore (Trail.Log.resolve_stacks t a);
       ignore (Trail.Log.resolve_deferred t a)) annotations;
   Boundary.check_names names t;
   begin match !report with

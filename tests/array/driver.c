@@ -32,6 +32,23 @@ int main(void)
   set(4, 40);
   set(4, 41);
   printf("again: sum %ld\n", sum());
+  /* above the top at the checkpoint, the stores into the stack are not
+     logged; below it, they are */
+  for (int i = 0; i < 4; i++) push('a' + i);
+  kernel_checkpoint_t c2 = kernel_trail_checkpoint();
+  h = kernel_trail_hash();
+  s = pool_sum();
+  size_t before = kernel_trail_length();
+  for (int i = 0; i < 8; i++) push('e' + i);
+  printf("pushed 8: %zu entries\n", kernel_trail_length() - before);
+  pop(10);
+  push('x');
+  push('y');
+  printf("popped 10, pushed 2: %zu entries\n", kernel_trail_length() - before);
+  kernel_trail_backtrack(c2);
+  printf("backtracked: pool %ld (was %ld), same state %d\n", pool_sum(), s, kernel_trail_hash() == h);
+  push('z');
+  printf("pushed 1: %zu entries\n", kernel_trail_length() - before);
   kernel_trail_backtrack(c0);
   printf("at the start: cells %s\n", cells ? "allocated" : "NULL");
   drop(3);

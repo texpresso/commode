@@ -50,7 +50,12 @@
      store logs the whole element, once per checkpoint, and checks inline
      the stamp of the element, kept by the runtime in a side array of the
      block, and a cache of the block in which VAR points, instead of
-     looking the block up.
+     looking the block up;
+   - [stack VAR TOP]: VAR is an array variable (as with [array]) whose
+     elements of index TOP and above, TOP an integer variable of the
+     kernel, are dead wherever a checkpoint can be taken (between the
+     kernel calls and at the polls): the first store into one of them
+     after a checkpoint is not logged, and the hash skips them.
    By default, the pointee of a pointer parameter is logged, if it is
    complete and not a buffer (char or void). *)
 
@@ -146,17 +151,19 @@ type annotations = {
   snapshot_up_to : int;
   (* the variables whose value is dead between the kernel calls *)
   transients : string list;
+  (* the stacks: array variables and their tops *)
+  stacks : (string * string) list;
   (* the primitives whose calls are deferred while a checkpoint is live *)
   deferred : string list;
 }
 
 let no_annotations =
-  { prims = []; arrays = []; snapshots = []; snapshot_up_to = 0; transients = [];
+  { prims = []; arrays = []; snapshots = []; snapshot_up_to = 0; transients = []; stacks = [];
     deferred = [] }
 
 let parse_annotations path =
   let l = ref [] and arrays = ref [] and snapshots = ref [] and up_to = ref 0
-  and deferred = ref [] and transients = ref [] in
+  and deferred = ref [] and transients = ref [] and stacks = ref [] in
   let add prim action params = List.iter (fun p -> l := (prim, p, action) :: !l) params in
   In_channel.with_open_text path In_channel.input_lines
   |> List.iteri (fun i line ->
@@ -170,6 +177,9 @@ let parse_annotations path =
       | "array" :: (_ :: _ as vars) -> arrays := List.rev_append vars !arrays
       | "snapshot" :: (_ :: _ as vars) -> snapshots := List.rev_append vars !snapshots
       | ["snapshot-up-to"; n] when int_of_string_opt n <> None -> up_to := int_of_string n
+      | ["stack"; var; top] ->
+        stacks := (var, top) :: !stacks;
+        arrays := var :: !arrays
       | "transient" :: (_ :: _ as vars) -> transients := List.rev_append vars !transients
       | "deferred" :: (_ :: _ as prims) -> deferred := List.rev_append prims !deferred
       | ["writes"; prim; param; size] ->
@@ -180,7 +190,7 @@ let parse_annotations path =
         add prim (Write size) [param]
       | _ -> failwith (Printf.sprintf "%s:%d: invalid annotation" path (i + 1)));
   { prims = List.rev !l; arrays = List.rev !arrays; snapshots = List.rev !snapshots;
-    snapshot_up_to = !up_to; transients = List.rev !transients;
+    snapshot_up_to = !up_to; transients = List.rev !transients; stacks = List.rev !stacks;
     deferred = List.rev !deferred }
 
 type resolved_size = R_bytes of int | R_arg of int | R_string
@@ -239,6 +249,18 @@ let resolve_arrays (t : Boundary.t) (a : annotations) =
         | _ -> fail "not a pointer to complete objects")
     a.arrays;
   arrays
+
+(* The stacks: their array variables, by symbol, with their tops *)
+let resolve_stacks (t : Boundary.t) (a : annotations) =
+  let find = state_var t ~directive:"stack" in
+  let stacks = Hashtbl.create 7 in
+  List.iter (fun (var, top) ->
+      let s, v, _ = find var in
+      let _, top, fail = find top in
+      if not (Ty.is_integer top.v_ty) then fail "the top is not an integer";
+      Hashtbl.replace stacks s (v, top))
+    a.stacks;
+  stacks
 
 (* The deferred primitives, by name: at most 4 parameters, integers or
    pointers *)
@@ -301,6 +323,8 @@ let defer_fn = lazy (runtime_fn "defer" Ty.void
                        (Ty.ptr (Lazy.force thunk_ty) :: List.init 4 (fun _ -> Lazy.force ulong)))
 let region_snapshot_fn = lazy (runtime_fn "region_snapshot" Ty.void [void_ptr; Ty.size_t ()])
 let region_transient_fn = lazy (runtime_fn "region_transient" Ty.void [void_ptr; Ty.size_t ()])
+let stack_fn = lazy (runtime_fn "stack" Ty.void
+                       [void_ptr; void_ptr; void_ptr; Ty.size_t (); Ty.size_t ()])
 let stopping_var = lazy
   { (runtime_fn "stopping" Ty.void []) with
     v_ty = { Ty.int with quals = { no_quals with atomic = true } } }
@@ -359,7 +383,7 @@ let array_cache =
     | Some c -> c
     | None ->
       let c = { v with v_name = prefix ^ "array__" ^ v.v_name; v_id = fresh_id ();
-                       v_ty = Ty.mk (Array (void_ptr, Some 4));
+                       v_ty = Ty.mk (Array (void_ptr, Some 5));
                        v_storage = (if Boundary.is_external v then Extern else Static) } in
       Hashtbl.add vars v.v_id c;
       c
@@ -662,6 +686,23 @@ let transform ?(annotations = no_annotations) ~polls (t : Boundary.t)
                 spec = no_spec; ty = c.v_ty; init = None } :: acc
       | _ -> acc) array_vars [] in
   let cache_decls = Hashtbl.fold (fun _ c acc -> Boundary.extern_decl c :: acc) used_caches [] in
+  (* the stacks whose array variable is defined in this unit, with the
+     declarations of their tops defined in the others *)
+  let top_decls = ref [] in
+  let own_stacks = Hashtbl.fold (fun _ ((v : var), (top : var)) acc ->
+      match Hashtbl.find_opt t.nodes (Boundary.sym_of v) with
+      | Some n when n.n_tu == tu ->
+        (match Hashtbl.find_opt t.nodes (Boundary.sym_of top) with
+         | Some n when n.n_tu == tu -> ()
+         | _ when Boundary.is_external top -> top_decls := Boundary.extern_decl top :: !top_decls
+         | _ -> failwith (Printf.sprintf "annotation stack %s %s: the top is static in another unit"
+                            v.v_name top.v_name));
+        let elt = match v.v_ty.desc with Ptr e -> e | _ -> assert false in
+        S_expr (Boundary.call_of (Lazy.force stack_fn)
+                  [cast void_ptr (decay (var_expr (array_cache v)));
+                   cast void_ptr (addr (var_expr v)); cast void_ptr (addr (var_expr top));
+                   size_of top.v_ty; size_of elt] Ty.void) :: acc
+      | _ -> acc) (resolve_stacks t annotations) [] in
   (* the registration of the state defined in this unit, with the stamps
      of its variables *)
   let own = List.filter (fun ((n : Boundary.node), _) -> n.n_tu == tu) state in
@@ -686,14 +727,15 @@ let transform ?(annotations = no_annotations) ~polls (t : Boundary.t)
               @ List.map (fun (_, v) ->
                   S_expr (Boundary.call_of (Lazy.force region_transient_fn)
                             [cast void_ptr (addr (var_expr v)); size_of v.v_ty] Ty.void))
-                own_transients in
+                own_transients
+              @ own_stacks in
   let reg = runtime_fn ("register_" ^ unit_name tu) Ty.void [] in
   let reg = { reg with v_storage = Auto } in
   let register = D_func { var = reg; storage = Auto; spec = no_spec; ty = reg.v_ty;
                           params = []; body = S_block state } in
   let decls = List.map (fun f -> Boundary.extern_decl (Lazy.force f))
       [store_fn; region_fn; poll_fn; give_fn; store_string_fn; store_in_fn;
-       region_stamped_fn; region_snapshot_fn; region_transient_fn; defer_fn;
+       region_stamped_fn; region_snapshot_fn; region_transient_fn; stack_fn; defer_fn;
        stopping_var] in
   let rename v =
     match Hashtbl.find_opt renamed v.v_id with
@@ -708,7 +750,7 @@ let transform ?(annotations = no_annotations) ~polls (t : Boundary.t)
       let v = thunk_var prim.v_name in
       D_var { var = v; storage = Static; spec = no_spec; ty = v.v_ty; init = None }) thunks in
   let thunk_defs = List.map (fun (prim, f) -> thunk_def prim f) thunks in
-  decls @ stamps @ stamps_decls @ own_caches @ cache_decls @ thunk_decls @ p
+  decls @ stamps @ stamps_decls @ own_caches @ cache_decls @ !top_decls @ thunk_decls @ p
   @ thunk_defs @ [register], rename
 
 (* The fast paths of the stores, printed at the start of each unit. Most
@@ -742,6 +784,7 @@ let preamble () =
     "  unsigned int *stamps;";
     "  unsigned int fresh;";
     "  int registered;";
+    "  int stack;";
     "};";
     Printf.sprintf "extern void *kernel_trail_store_elt(void *, %s, void *, %s);" size size;
     Printf.sprintf "static inline void *kernel_trail_log_elt(void *p, %s n, void *cache, %s elt)"

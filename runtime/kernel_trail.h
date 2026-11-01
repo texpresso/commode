@@ -93,7 +93,14 @@ struct kernel_trail_array {
   unsigned int *stamps;
   unsigned int fresh;
   int registered;
+  /* the index of its stack plus one, or 0 */
+  int stack;
 };
+/* A stack (annotation [stack VAR TOP]): the elements of size [elt] of the
+   array variable at [var], of cache [cache], are dead from the index at
+   [top], an integer of [top_size] bytes, wherever a checkpoint can be
+   taken */
+void kernel_trail_stack(void *cache, void *var, void *top, size_t top_size, size_t elt);
 /* Log the elements of size [elt] that the [n] bytes at [p] overlap */
 void *kernel_trail_store_elt(void *p, size_t n, void *cache, size_t elt);
 /* A call to a primitive that cannot be undone (annotation [deferred

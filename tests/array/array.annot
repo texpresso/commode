@@ -4,3 +4,5 @@ snapshot ncells
 snapshot-up-to 4
 transient last
 deferred release
+# the elements of pool from pool_ptr are dead
+stack pool pool_ptr

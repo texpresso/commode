@@ -6,7 +6,7 @@ its stores are not instrumented either, and it is neither restored nor
 hashed. The calls of release
 are deferred while a checkpoint is live.
 
-  $ boundary -cc-system-dirs gcc -entry init -entry set -entry set_cell -entry grow -entry drop -entry sum -entry cells -entry last -report report.txt -header prims.h -defaults prims.c -interface kernel.h -trail entries.c -annotations array.annot -out-dir out kernel.c
+  $ boundary -cc-system-dirs gcc -entry init -entry set -entry set_cell -entry grow -entry drop -entry push -entry pop -entry pool_sum -entry sum -entry cells -entry last -report report.txt -header prims.h -defaults prims.c -interface kernel.h -trail entries.c -annotations array.annot -out-dir out kernel.c
   $ sed -n '/^void kernel_body_set(/,/^}/p' out/kernel.c
   void kernel_body_set(int i, int v)
   {
@@ -17,13 +17,16 @@ are deferred while a checkpoint is live.
     *(long *)kernel_trail_log_elt((void *)&pairs[i].b, 8UL, (void *)kernel_trail_array__pairs, 16UL) = v;
     (*(long *)kernel_trail_log_elt((void *)&pairs[i].a, 8UL, (void *)kernel_trail_array__pairs, 16UL))++;
   }
-  $ grep -n 'ncells \*= 2\|last = i\|region_snapshot(\|region_transient(' out/kernel.c
-  44:extern void kernel_trail_region_snapshot(void *, unsigned long);
-  45:extern void kernel_trail_region_transient(void *, unsigned long);
-  457:  last = i;
-  470:  ncells *= 2;
-  497:  kernel_trail_region_snapshot((void *)&ncells, 4UL);
-  498:  kernel_trail_region_transient((void *)&last, 4UL);
+  $ grep -n 'ncells \*= 2\|last = i\|region_snapshot(\|region_transient(\|trail_stack(' out/kernel.c
+  45:extern void kernel_trail_region_snapshot(void *, unsigned long);
+  46:extern void kernel_trail_region_transient(void *, unsigned long);
+  47:extern void kernel_trail_stack(void *, void *, void *, unsigned long, unsigned long);
+  479:  last = i;
+  492:  ncells *= 2;
+  520:  kernel_trail_region_snapshot((void *)&ncells, 4UL);
+  521:  kernel_trail_region_snapshot((void *)&pool_ptr, 4UL);
+  522:  kernel_trail_region_transient((void *)&last, 4UL);
+  523:  kernel_trail_stack((void *)kernel_trail_array__pool, (void *)&pool, (void *)&pool_ptr, 4UL, 2UL);
   $ sed -n '/^void kernel_body_drop(/,/^}/p; /^static void kernel_trail_thunk__release(.*a0/,/^}/p' out/kernel.c
   void kernel_body_drop(int id)
   {
@@ -41,18 +44,25 @@ word, the words take one each, the pairs two. grow moves the cells, so
 their cache is refreshed; backtracking restores the state. drop(0) runs
 release at once, no checkpoint being live; drop(1) is cancelled by the
 backtrack to c1, drop(2) by the one to c0; drop(3) runs when c0 is
-released.
+released. pool is a stack whose elements are dead from pool_ptr: the
+pushes above its top at the checkpoint c2 are not logged, those below it,
+after a pop, are; the hash skips the dead elements, which the backtrack
+leaves as they are.
 
   $ R=../../runtime
   $ for f in out/kernel.c entries.c prims.c $R/kernel_trail.c driver.c; do gcc -std=gnu11 -Wall -Werror -fno-stack-protector -I $R -I . -c $f -o $(basename $f .c).o || exit 1; done
   $ gcc kernel.o entries.o prims.o kernel_trail.o driver.o -o run && ./run
   released object 0
-  fresh blocks: sum 32, 6 entries
-  after stores: sum 191, 13 entries
+  fresh blocks: sum 32, 8 entries
+  after stores: sum 191, 15 entries
   after grow: sum 198
   backtracked: sum 32 (was 32), same state 1, last 3
   dropped 1
   again: sum 159
+  pushed 8: 0 entries
+  popped 10, pushed 2: 1 entries
+  backtracked: pool 2987074 (was 2987074), same state 1
+  pushed 1: 0 entries
   at the start: cells NULL
   releasing
   released object 3

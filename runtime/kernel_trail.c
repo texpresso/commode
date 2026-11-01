@@ -330,6 +330,49 @@ void *kernel_trail_store(void *p, size_t n)
   return p;
 }
 
+/* The stacks, and at each checkpoint, for each of them, the block in
+   which its variable points and the address from which its elements are
+   dead */
+static struct stack {
+  struct kernel_trail_array *cache;
+  char **var;
+  void *top;
+  size_t top_size, elt;
+} *stacks;
+static size_t stack_count;
+struct stack_mark { uintptr_t block, dead; };
+static struct stack_mark *marks_stacks;
+
+void kernel_trail_stack(void *cache, void *var, void *top, size_t top_size, size_t elt)
+{
+  if (depth > 0) fail("registering a stack while a checkpoint is live");
+  stacks = xrealloc(stacks, (stack_count + 1) * sizeof *stacks);
+  stacks[stack_count] = (struct stack){ cache, var, top, top_size, elt };
+  ((struct kernel_trail_array *)cache)->stack = (int)++stack_count;
+}
+
+/* The address of the first dead element of stack [s] */
+static uintptr_t stack_dead(const struct stack *s)
+{
+  long long t;
+  switch (s->top_size) {
+    case 1: t = *(signed char *)s->top; break;
+    case 2: t = *(short *)s->top; break;
+    case 4: t = *(int *)s->top; break;
+    default: t = *(long long *)s->top; break;
+  }
+  return (uintptr_t)*s->var + (t > 0 ? (uintptr_t)t * s->elt : 0);
+}
+
+static void mark_stacks(size_t d)
+{
+  for (size_t k = 0; k < stack_count; k++) {
+    size_t i = find((uintptr_t)*stacks[k].var);
+    marks_stacks[d * stack_count + k] =
+      (struct stack_mark){ i == SIZE_MAX ? 0 : regions[i].start, stack_dead(&stacks[k]) };
+  }
+}
+
 void *kernel_trail_store_elt(void *p, size_t n, void *cache, size_t elt)
 {
   if (depth == 0 || n == 0) return p;
@@ -358,10 +401,17 @@ void *kernel_trail_store_elt(void *p, size_t n, void *cache, size_t elt)
   if (fresh) return p;
   uintptr_t c = (uintptr_t)p;
   uint32_t *stamps = word_stamps(r);
+  /* the elements of a stack dead at the checkpoint are not logged */
+  uintptr_t dead = UINTPTR_MAX;
+  if (a->stack) {
+    const struct stack_mark *m = &marks_stacks[(depth - 1) * stack_count + a->stack - 1];
+    if (m->block == r->start) dead = m->dead;
+  }
   for (size_t k = (c - r->start) / elt; k <= (c + n - 1 - r->start) / elt; k++)
     if (r->elt_stamps[k] != epoch) {
       /* the whole element, with the words already logged skipped */
-      log_words(r->start + k * elt, elt, r->start, r->end, stamps);
+      if (r->start + k * elt < dead)
+        log_words(r->start + k * elt, elt, r->start, r->end, stamps);
       r->elt_stamps[k] = epoch;
     }
   return p;
@@ -466,7 +516,9 @@ kernel_checkpoint_t kernel_trail_checkpoint(void)
     marks_countdown = xrealloc(marks_countdown, marks_cap * sizeof *marks_countdown);
     marks_serials = xrealloc(marks_serials, marks_cap * sizeof *marks_serials);
     marks_snapshot = xrealloc(marks_snapshot, marks_cap * sizeof *marks_snapshot);
+    marks_stacks = xrealloc(marks_stacks, marks_cap * stack_count * sizeof *marks_stacks + 1);
   }
+  mark_stacks(depth);
   marks_snapshot[depth] = take_snapshot();
   marks_serials[depth] = serials;
   marks_countdown[depth] = kernel_trail_countdown;
@@ -681,6 +733,12 @@ unsigned long long kernel_trail_hash(void)
     const unsigned char *p = (const unsigned char *)r->start;
     size_t len = r->end - r->start;
     MIX(len);
+    /* the dead elements of the stacks are skipped */
+    for (size_t s = 0; s < stack_count; s++) {
+      uintptr_t v = (uintptr_t)*stacks[s].var, dead = stack_dead(&stacks[s]);
+      if (r->start <= v && v < r->end && dead < r->end)
+        len = dead > r->start ? dead - r->start : 0;
+    }
     size_t j = 0;
     for (; j + 8 <= len; j += 8) {
       uint64_t w;
