@@ -185,6 +185,13 @@ rule initial = parse
   | "."                           { DOT }
   | "__asm__"                     { GNU_ASM }
   | "__asm"                       { GNU_ASM }
+  | "asm"                         { GNU_ASM }
+  | "__typeof__"                  { TYPEOF }
+  | "__typeof"                    { TYPEOF }
+  | "typeof"                      { TYPEOF }
+  | "__int128"                    { INT128 }
+  | "__builtin_va_arg"            { BUILTIN_VA_ARG }
+  | "__builtin_offsetof"          { BUILTIN_OFFSETOF }
   | "__attribute__"               { GNU_ATTRIBUTE }
   | "__extension__"               { GNU_EXTENSION }
   | "_Alignas"                    { ALIGNAS }

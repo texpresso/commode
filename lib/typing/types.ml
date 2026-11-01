@@ -146,6 +146,9 @@ and expr_desc =
   | Sizeof_vla of ty
   | Compound_literal of init
   | Stmt_expr of stmt list
+  (* GNU extensions *)
+  | Label_addr of string
+  | Va_arg of expr
 
 and init =
   | I_expr of expr
@@ -178,6 +181,8 @@ and decl =
   (* forward declaration of a struct or union *)
   | D_tag_decl of ty
   | D_static_assert
+  (* file-scope asm, string literals as written *)
+  | D_asm of string list
 
 and stmt =
   | S_skip
@@ -196,6 +201,25 @@ and stmt =
   | S_break
   | S_continue
   | S_return of expr option
+  | S_case_range of expr * expr * stmt
+  | S_goto_computed of expr
+  | S_asm of asm
+
+(* String literals are kept as written *)
+and asm = {
+  a_qualifiers: string list;
+  a_template: string list;
+  a_outputs: asm_operand list option;
+  a_inputs: asm_operand list option;
+  a_clobbers: string list list option;
+  a_labels: string list option;
+}
+
+and asm_operand = {
+  a_name: string option;
+  a_constraint: string list;
+  a_expr: expr;
+}
 
 type program = decl list
 

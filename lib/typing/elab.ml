@@ -50,6 +50,7 @@ type scope = {
 type switch_ctx = {
   sw_ty: ty;
   sw_cases: (int64, unit) Hashtbl.t;
+  mutable sw_ranges: (int64 * int64) list;
   mutable sw_default: bool;
 }
 
@@ -179,6 +180,8 @@ let arithmetic_type loc (specs : P.type_specifier_nonunique list) =
   and floats = count Tsnu_float and doubles = count Tsnu_double
   and signeds = count Tsnu_signed and unsigneds = count Tsnu_unsigned
   and complexes = count Tsnu__Complex in
+  (* constants are evaluated on 64 bits *)
+  if count Tsnu__int128 > 0 then error loc "'__int128' is not supported";
   let invalid () = error loc "invalid combination of type specifiers" in
   if signeds + unsigneds > 1 || chars > 1 || shorts > 1 || ints > 1
      || longs > 2 || floats > 1 || doubles > 1 || complexes > 1 then
@@ -955,8 +958,50 @@ let rec expr (e : P.expression) : Types.expr =
         mk (last stmts) (Stmt_expr stmts)
       | _ -> error loc "statement expression must be a compound statement"
     end
+  | Expression_label_address l ->
+    begin match !current_func with
+      | Some fn -> fn.fn_gotos <- (l.t, l.p) :: fn.fn_gotos
+      | None -> error loc "label address outside of a function"
+    end;
+    mk (Ty.ptr Ty.void) (Label_addr l.t)
+  | Expression_va_arg (ap, tn) ->
+    let ap = rvalue ap in
+    let t = type_name tn in
+    if not (Ty.is_complete t) then
+      error tn.p "'__builtin_va_arg' of incomplete type %s" (show_ty t);
+    mk t (Va_arg ap)
+  | Expression_offsetof (tn, m, ds) -> offsetof (type_name tn) m ds
 
 and rvalue e = decay (expr e)
+
+(* __builtin_offsetof, with constant array indices *)
+and offsetof t (m : P.identifier) (ds : P.designator list) =
+  let field t (id : P.identifier) =
+    match t.desc with
+    | Compound {c_layout = Some l; _} ->
+      begin match find_member id.t l.members with
+        | Some path ->
+          let last = List.nth path (List.length path - 1) in
+          if last.m_bitfield <> None then
+            error id.p "cannot apply 'offsetof' to a bit-field";
+          List.fold_left (fun o m -> o + m.m_offset) 0 path, last.m_ty
+        | None -> error id.p "no member named '%s' in %s" id.t (show_ty t)
+      end
+    | Compound _ -> error id.p "'offsetof' of incomplete type %s" (show_ty t)
+    | _ -> error id.p "'offsetof' of non-structure type %s" (show_ty t)
+  in
+  let offset, t = field t m in
+  let offset, _ = List.fold_left (fun (o, t) (d : P.designator) ->
+      match d.t, t.desc with
+      | Design_dot id, _ -> let o', t = field t id in o + o', t
+      | Design_index e, Array (elt, _) ->
+        let i = const_int e.p "array index in 'offsetof'" (rvalue e) in
+        o + Int64.to_int i * size_of d.p elt, elt
+      | Design_index _, _ -> error d.p "subscripted value is not an array"
+      | Design_range _, _ -> error d.p "range designator in 'offsetof'")
+      (offset, t) ds
+  in
+  Expr.int_const (Ty.size_t ()) (Int64.of_int offset)
 
 and variable (id : P.identifier) =
   match lookup_ordinary id.t with
@@ -1168,6 +1213,7 @@ and init_list loc slot (items : P.initializer_ list) =
       | [] -> []
     in
     let pos = ref (normalize [(slot, 0)]) in
+    let items = List.concat_map expand_ranges items in
     List.iter (fun (item : P.initializer_) ->
         let {P.init_designator; init_expr} = item.t in
         let stack =
@@ -1202,6 +1248,31 @@ and init_list loc slot (items : P.initializer_ list) =
       items
   end
 
+(* A GNU range designator [lo ... hi] = x stands for the designators [lo] = x
+   to [hi] = x. As with GCC, the elaborated program repeats [x]. *)
+and expand_ranges (item : P.initializer_) =
+  let rec split before = function
+    | [] -> None
+    | ({t = Design_range (lo, hi); p} : P.designator) :: after ->
+      Some (List.rev before, lo, hi, p, after)
+    | d :: after -> split (d :: before) after
+  in
+  match split [] item.t.init_designator with
+  | None -> [item]
+  | Some (before, lo, hi, p, after) ->
+    let bound (e : P.expression) =
+      const_int e.p "array index in initializer" (rvalue e) in
+    let lo' = bound lo and hi' = bound hi in
+    if hi' < lo' then error p "empty index range in initializer";
+    List.concat_map (fun i ->
+        let index : P.expression =
+          { p; t = P.Expression_constant { p; t = Ast.Defs.Cst_integer (Int64.to_string i) } } in
+        expand_ranges
+          { item with t = { item.t with init_designator =
+                                          before @ [{ p; t = P.Design_index index }] @ after } })
+      (List.init (Int64.to_int (Int64.sub hi' lo') + 1)
+         (fun k -> Int64.add lo' (Int64.of_int k)))
+
 (* Follow designators from [root], returning the position as a stack *)
 and designate root designators =
   let rec go stack cur = function
@@ -1233,6 +1304,7 @@ and designate root designators =
             | Some path -> path
             | None -> error d.p "unknown field '%s' specified in initializer" id.t
           end
+        | Design_range _, _ -> assert false (* see [expand_ranges] *)
         | Design_index _, _ -> error d.p "array index in non-array initializer"
         | Design_dot _, _ -> error d.p "field name not in record or union initializer"
       in
@@ -1251,7 +1323,8 @@ and designate root designators =
 (* Types *)
 
 and type_name (tn : P.type_name) =
-  let Type_name (ts, sqs, absd) = tn.t in
+  let Type_name (specs, absd) = tn.t in
+  let ts = specs.sp_type and sqs = P.specifier_list specs in
   let quals = List.fold_left (fun q (sq : P.specifier_qualifier) ->
       match sq.t with
       | #Ast.Defs.type_qualifier as x -> union_quals q (qualifier_of x)
@@ -1279,6 +1352,12 @@ and type_specifier loc (ts : P.type_specifier) : ty =
       Ty.qualify { no_quals with atomic = true } t
     | Tsu_struct s -> struct_specifier s
     | Tsu_enum e -> enum_specifier e
+    | Tsu_typeof_expr e ->
+      let e' = expr e in
+      if Expr.bitfield_of e' <> None then
+        error e.p "'typeof' applied to a bit-field";
+      e'.ty
+    | Tsu_typeof_type tn -> type_name tn
     | Tsu_typedef id ->
       match lookup_ordinary id.t with
       | Some (O_typedef t) -> t
@@ -1287,14 +1366,14 @@ and type_specifier loc (ts : P.type_specifier) : ty =
 and struct_specifier (s : P.struct_specifier) =
   let kind (k : P.struct_or_union) = if k.t = `Struct then Struct else Union in
   match s.t with
-  | Struct_ref (k, id) ->
+  | Struct_ref (k, _, id) ->
     let kind = kind k in
     begin match lookup_tag id.t with
       | Some ({desc = Compound c; _} as t) when c.c_kind = kind -> t
       | Some _ -> error id.p "'%s' defined as wrong kind of tag" id.t
       | None -> declare_compound kind id
     end
-  | Struct_def (k, name, body) ->
+  | Struct_def (k, _, name, body) ->
     let kind = kind k in
     let t = match name with
       | None ->
@@ -1332,7 +1411,8 @@ and declare_compound kind (id : P.identifier) =
 and struct_declaration (d : P.struct_declaration) =
   match d with
   | Struct_assert sa -> static_assert sa; []
-  | Struct_declaration (ts, sqs, declarators) ->
+  | Struct_declaration (specs, declarators) ->
+    let ts = specs.sp_type and sqs = P.specifier_list specs in
     let loc = match ts with
       | Ts_unique {p; _} -> p
       | Ts_nonunique ({p; _} :: _) -> p
@@ -1386,7 +1466,7 @@ and struct_declaration (d : P.struct_declaration) =
 
 and enum_specifier (e : P.enum_specifier) =
   match e.t with
-  | Enum_name id ->
+  | Enum_name (_, id) ->
     begin match lookup_tag id.t with
       | Some ({desc = Enum _; _} as t) -> t
       | Some _ -> error id.p "'%s' defined as wrong kind of tag" id.t
@@ -1395,7 +1475,7 @@ and enum_specifier (e : P.enum_specifier) =
         Hashtbl.replace (current_scope ()).tags id.t t;
         t
     end
-  | Enum_definition {name; members} ->
+  | Enum_definition {name; members; _} ->
     let t = match name with
       | None -> Ty.mk (Enum { e_tag = None; e_id = fresh_id (); e_consts = None })
       | Some id ->
@@ -1412,7 +1492,7 @@ and enum_specifier (e : P.enum_specifier) =
     let en = match t.desc with Enum en -> en | _ -> assert false in
     let next = ref 0L in
     let consts = List.map (fun (m : _ Ast.Defs.node) ->
-        let (id : P.identifier), value = m.t in
+        let (id : P.identifier), _, value = m.t in
         let v = match value with
           | None -> !next
           | Some e -> const_int e.p "enumerator value" (rvalue e)
@@ -1479,7 +1559,8 @@ and parameters (ptl : P.parameter_type_list) : func_ty -> func_ty * (var list * 
   in
   let unprototyped = decls = [] && not variadic in
   let is_void_list = match decls with
-    | [{t = Parameter_abstract ((Ts_unique {t = Tsu_void; _}, []), None); _}] -> true
+    | [{t = Parameter_abstract ({sp_type = Ts_unique {t = Tsu_void; _};
+                                     sp_before = []; sp_after = []}, None); _}] -> true
     | _ -> false
   in
   let scope = new_scope () in
@@ -1539,6 +1620,7 @@ and declarator base (d : P.declarator) : P.identifier * ty * (var list * scope) 
       let loc = declarator_loc d in
       let f, vars = parameters ptl (function_of loc base) in
       loop (Ty.mk (Func f)) (Some vars) d
+    | Declarator_attributes (d, _) -> loop base params d
     | Declarator_other (d, ids) ->
       let loc = declarator_loc d in
       let scope = new_scope () in
@@ -1556,7 +1638,8 @@ and declarator_loc (d : P.declarator) =
   match d with
   | Declarator_identifier id -> id.p
   | Declarator_pointer (_, d) | Declarator_array (d, _)
-  | Declarator_function (d, _) | Declarator_other (d, _) -> declarator_loc d
+  | Declarator_function (d, _) | Declarator_other (d, _)
+  | Declarator_attributes (d, _) -> declarator_loc d
 
 and abstract_declarator base (d : P.abstract_declarator) =
   let opt inner t = match inner with
@@ -1572,7 +1655,8 @@ and abstract_declarator base (d : P.abstract_declarator) =
 
 (* Declarations *)
 
-and declaration_specifiers loc ((ts, ds) : P.declaration_specifiers) =
+and declaration_specifiers loc (specs : P.declaration_specifiers) =
+  let ts = specs.sp_type and ds = P.specifier_list specs in
   let storage = ref None and quals = ref no_quals and align = ref None in
   let thread_local = ref false in
   List.iter (fun (d : P.declaration_specifier) ->
@@ -1628,7 +1712,8 @@ and declaration (d : P.declaration) : decl list =
   | Declaration_var (specs, []) ->
     (* struct S; declares a new incomplete type in the current scope *)
     begin match specs with
-      | Ts_unique {t = Tsu_struct {t = Struct_ref (k, id); _}; _}, [] ->
+      | {sp_type = Ts_unique {t = Tsu_struct {t = Struct_ref (k, _, id); _}; _};
+         sp_before = []; sp_after = []} ->
         let kind = if k.t = `Struct then Struct else Union in
         begin match Hashtbl.find_opt (current_scope ()).tags id.t with
           | Some {desc = Compound c; _} when c.c_kind = kind -> []
@@ -1720,6 +1805,7 @@ and check_constant_init loc init =
   and pointer_constant e =
     match e.e with
     | Addr lv | Decay lv -> address_constant lv
+    | Label_addr _ -> true
     | Cast {arg; _} -> pointer_constant arg || Const.is_arith_constant arg
     | Binop ((Add | Sub), p, n) when Ty.is_pointer p.ty ->
       pointer_constant p && Const.int_opt n <> None
@@ -1792,7 +1878,7 @@ and labeled_body s =
 and statement_ (s : P.statement) : stmt =
   let loc = s.p in
   match s.t with
-  | Statement_label {name; body} ->
+  | Statement_label {name; body; _} ->
     begin match !current_func with
       | Some fn ->
         if Hashtbl.mem fn.fn_labels name.t then
@@ -1810,9 +1896,29 @@ and statement_ (s : P.statement) : stmt =
     let v = const_int case.p "case label" e in
     let e = cast sw.sw_ty e in
     let v' = Const.normalize sw.sw_ty v in
-    if Hashtbl.mem sw.sw_cases v' then error case.p "duplicate case value";
+    if Hashtbl.mem sw.sw_cases v' || in_case_range sw v' then
+      error case.p "duplicate case value";
     Hashtbl.add sw.sw_cases v' ();
     S_case (e, labeled_body body)
+  | Statement_case_range {low; high; body} ->
+    let sw = match !current_switch with
+      | Some sw -> sw
+      | None -> error loc "case label not within a switch statement"
+    in
+    let bound (b : P.expression) =
+      let e = rvalue b in
+      let v = Const.normalize sw.sw_ty (const_int b.p "case label" e) in
+      cast sw.sw_ty e, v
+    in
+    let lo, lo' = bound low and hi, hi' = bound high in
+    let cmp = if Ty.is_signed sw.sw_ty then Int64.compare else Int64.unsigned_compare in
+    if cmp lo' hi' > 0 then warning loc "empty range specified";
+    let overlaps (a, b) = cmp a hi' <= 0 && cmp lo' b <= 0 in
+    if List.exists overlaps sw.sw_ranges
+    || Hashtbl.fold (fun v () acc -> acc || overlaps (v, v)) sw.sw_cases false then
+      error loc "duplicate (or overlapping) case value";
+    sw.sw_ranges <- (lo', hi') :: sw.sw_ranges;
+    S_case_range (lo, hi, labeled_body body)
   | Statement_default {body; _} ->
     begin match !current_switch with
       | None -> error loc "'default' label not within a switch statement"
@@ -1829,7 +1935,8 @@ and statement_ (s : P.statement) : stmt =
     if not (Ty.is_integer e.ty) then
       error scrutinee.p "switch quantity not an integer";
     let e = promote e in
-    let sw = { sw_ty = e.ty; sw_cases = Hashtbl.create 7; sw_default = false } in
+    let sw = { sw_ty = e.ty; sw_cases = Hashtbl.create 7; sw_ranges = [];
+               sw_default = false } in
     let body = with_ref current_switch (Some sw) (fun () -> sub_statement body) in
     S_switch (e, body)
   | Statement_skip -> S_skip
@@ -1868,6 +1975,13 @@ and statement_ (s : P.statement) : stmt =
       | None -> assert false
     end;
     S_goto label.t
+  | Statement_goto_computed e ->
+    let e' = rvalue e in
+    if not (Ty.is_pointer e'.ty) then
+      error e.p "computed goto must be a pointer, not %s" (show_ty e'.ty);
+    S_goto_computed e'
+  | Statement_attribute _ -> S_skip
+  | Statement_asm a -> S_asm (asm_statement a)
   | Statement_continue ->
     if not !in_loop then error loc "continue statement not within a loop";
     S_continue
@@ -1895,6 +2009,35 @@ and statement_ (s : P.statement) : stmt =
           S_return (Some (assign_conv e.p ~what:"returning" ret e'))
     end
   | Statement_declaration d -> S_decl (declaration d)
+
+and asm_statement (a : P.asm_statement) =
+  let literals = List.map (fun (s : Ast.Defs.string_literal Ast.Defs.node) ->
+      let Str_literal s = s.t in s) in
+  let operand ~output (o : P.asm_operand) =
+    let e = if output then expr o.t.asm_expr else rvalue o.t.asm_expr in
+    if output then check_modifiable o.t.asm_expr.p e;
+    { a_name = Option.map (fun (n : P.identifier) -> n.t) o.t.asm_name;
+      a_constraint = literals o.t.asm_constraint; a_expr = e }
+  in
+  let labels = Option.map (List.map (fun (l : P.identifier) ->
+      begin match !current_func with
+        | Some fn -> fn.fn_gotos <- (l.t, l.p) :: fn.fn_gotos
+        | None -> assert false
+      end;
+      l.t)) a.asm_labels
+  in
+  { a_qualifiers = List.map (fun (q : Ast.Defs.asm_qualifier Ast.Defs.node) ->
+        match q.t with `volatile -> "volatile" | `inline -> "inline" | `goto -> "goto")
+        a.asm_qualifiers;
+    a_template = literals a.asm_template;
+    a_outputs = Option.map (List.map (operand ~output:true)) a.asm_outputs;
+    a_inputs = Option.map (List.map (operand ~output:false)) a.asm_inputs;
+    a_clobbers = Option.map (List.map literals) a.asm_clobbers;
+    a_labels = labels }
+
+and in_case_range sw v =
+  let cmp = if Ty.is_signed sw.sw_ty then Int64.compare else Int64.unsigned_compare in
+  List.exists (fun (a, b) -> cmp a v <= 0 && cmp v b <= 0) sw.sw_ranges
 
 and loop_body body =
   with_ref in_loop true @@ fun () ->
@@ -2019,7 +2162,9 @@ let translation_unit ?(target = Target.default) (tu : P.translation_unit)
       let result = recover [] (fun () ->
           match d.t with
           | Top_declaration decl -> declaration decl
-          | Top_function_definition def -> [function_definition d.p def])
+          | Top_function_definition def -> [function_definition d.p def]
+          | Top_asm ss -> [D_asm (List.map (fun (s : _ Ast.Defs.node) ->
+              let Ast.Defs.Str_literal s = s.t in s) ss)])
       in
       let tags = take_pending_tags () in
       tags @ result)

@@ -45,6 +45,8 @@ a preprocessed C file in standard input and raises an exception if it\n\
 contains invalid syntax.\n\
 Options available:"
 
+let roundtrip = ref false
+
 let opts = [
     "-std",
     Arg.Symbol (["c89"; "c90"; "c99"; "c11"; "c18"], set_std),
@@ -57,6 +59,10 @@ let opts = [
     "-atomic-permissive-syntax",
     Arg.Clear Options.atomic_strict_syntax,
     " An opening parenthesis after an _Atomic type qualifier is not a syntax error.";
+
+    "-roundtrip",
+    Arg.Set roundtrip,
+    " Check that the printed program parses back to the same syntax tree.";
   ]
 let opts = Arg.align ?limit:(Some 1000) opts
 
@@ -65,18 +71,35 @@ let () = parser := fun _ _ ->
   Arg.usage opts usage_msg;
   exit 1
 
+let parse lexbuf =
+  snd @@ Context.with_context ["_Float128"; "__builtin_va_list"] @@ fun () ->
+  let lex_state = Lex_state.make Lexer.lexer in
+  try !parser (Lex_state.lexer lex_state) lexbuf
+  with C11parser.Parser.Error ->
+    Utils.fatal_error (Utils.range_of_lexbuf lexbuf) "parse error"
+
+let print ast =
+  let b = Buffer.create 1024 in
+  PPrint.ToBuffer.pretty 0.9 80 b (Ast.Pprinter.translation_unit_file ast);
+  Buffer.contents b
+
 let _ =
   Arg.parse opts
             (fun o -> raise (Arg.Bad (Printf.sprintf "Unrecognized option \"%s\"" o)))
             usage_msg;
-  let lexbuf = Lexing.from_channel stdin in
-  Context.with_context ["_Float128"; "__builtin_va_list"] @@ fun () ->
-  let lex_state = Lex_state.make Lexer.lexer in
-  let ast =
-    try !parser (Lex_state.lexer lex_state) lexbuf
-    with C11parser.Parser.Error ->
-      Utils.fatal_error (Utils.range_of_lexbuf lexbuf) "parse error"
-  in
-  let doc = Ast.Pprinter.translation_unit_file ast in
-  PPrint.ToChannel.pretty 0.9 80 stdout doc;
-  print_newline ()
+  let ast = parse (Lexing.from_channel stdin) in
+  let text = print ast in
+  print_endline text;
+  if !roundtrip then begin
+    let lexbuf = Lexing.from_string text in
+    Lexing.set_filename lexbuf "<printed>";
+    let ast' = parse lexbuf in
+    if not (Ast.Preast.equal_translation_unit ast ast') then begin
+      prerr_endline "roundtrip: the printed program has a different syntax tree";
+      exit 1
+    end;
+    if print ast' <> text then begin
+      prerr_endline "roundtrip: printing is not stable";
+      exit 1
+    end
+  end

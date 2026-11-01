@@ -278,6 +278,9 @@ and expr_ e =
   | Stmt_expr stmts ->
     p_primary,
     "({ " ^ String.concat " " (List.concat_map (stmt_lines 0) stmts) ^ " })"
+  | Label_addr l -> p_unary, "&&" ^ l
+  | Va_arg arg ->
+    p_postfix, "__builtin_va_arg(" ^ expr p_assign arg ^ ", " ^ ty e.ty ^ ")"
 
 and prefix sym operand =
   (* avoid printing "- -x" as "--x" *)
@@ -359,6 +362,7 @@ and decl_lines n = function
   | D_tag t -> tag_lines n t
   | D_tag_decl t -> [indent n (ty t ^ ";")]
   | D_static_assert -> []
+  | D_asm ss -> [indent n ("__asm__(" ^ String.concat " " ss ^ ");")]
   | D_func (v, _, body) ->
     indent n (var_decl ~storage_class:v.v_storage v) :: stmt_lines n body
 
@@ -404,14 +408,37 @@ and stmt_lines n s =
   | S_label (l, body) ->
     indent n (l ^ ":") :: stmt_lines n body
   | S_goto l -> [indent n ("goto " ^ l ^ ";")]
+  | S_goto_computed e -> [indent n ("goto *" ^ expr p_unary e ^ ";")]
+  | S_case_range (lo, hi, body) ->
+    indent n ("case " ^ expr p_cond lo ^ " ... " ^ expr p_cond hi ^ ":")
+    :: label_body n body
+  | S_asm a -> [indent n (asm a)]
   | S_break -> [indent n "break;"]
   | S_continue -> [indent n "continue;"]
   | S_return None -> [indent n "return;"]
   | S_return (Some e) -> [indent n ("return " ^ expr p_comma e ^ ";")]
 
+and asm a =
+  let operand o =
+    (match o.a_name with Some n -> "[" ^ n ^ "] " | None -> "")
+    ^ String.concat " " o.a_constraint ^ "(" ^ expr p_comma o.a_expr ^ ")"
+  in
+  let section f = Option.map (fun l -> String.concat ", " (List.map f l)) in
+  let sections =
+    List.rev [section operand a.a_outputs; section operand a.a_inputs;
+              section (String.concat " ") a.a_clobbers;
+              section Fun.id a.a_labels]
+  in
+  let rec trim = function None :: rest -> trim rest | l -> l in
+  let sections = List.rev_map (function
+      | Some s when s <> "" -> " : " ^ s
+      | _ -> " :") (trim sections) in
+  String.concat " " ("__asm__" :: a.a_qualifiers)
+  ^ "(" ^ String.concat " " a.a_template ^ String.concat "" sections ^ ");"
+
 and label_body n body =
   match body with
-  | S_case _ | S_default _ | S_label _ -> stmt_lines n body
+  | S_case _ | S_case_range _ | S_default _ | S_label _ -> stmt_lines n body
   | _ -> stmt_lines (n + 1) body
 
 let program oc (p : program) =

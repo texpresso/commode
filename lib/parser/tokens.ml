@@ -6,6 +6,7 @@ type token = Parser.token =
   | VARIABLE
   | UNSIGNED
   | UNION
+  | TYPEOF
   | TYPEDEF
   | TYPE
   | TILDE
@@ -50,6 +51,7 @@ type token = Parser.token =
   | LEFT
   | LBRACK
   | LBRACE
+  | INT128
   | INT
   | INLINE
   | INC
@@ -88,6 +90,8 @@ type token = Parser.token =
   | COLON
   | CHAR
   | CASE
+  | BUILTIN_VA_ARG
+  | BUILTIN_OFFSETOF
   | BREAK
   | BOOL
   | BARBAR

@@ -2,11 +2,14 @@ open Utils
 open Defs
 
 type statement = statement_ node
-[@@deriving show { with_path = false }]
+[@@deriving show { with_path = false }, eq]
 
 and statement_ =
-  | Statement_label of { name: identifier; body: statement }
+  | Statement_label of { name: identifier; attrs: attribute_specifiers;
+                         body: statement }
   | Statement_case of { case: expression; body: statement }
+  (* GNU case range: case low ... high: *)
+  | Statement_case_range of { low: expression; high: expression; body: statement }
   | Statement_default of { default: range; body: statement }
   | Statement_if of { cond: expression; then_: statement; else_: statement option }
   | Statement_switch of { scrutinee: expression; body: statement }
@@ -26,10 +29,34 @@ and statement_ =
                           }
   | Statement_compound of statement list
   | Statement_goto of identifier
+  (* GNU computed goto: goto *expr; *)
+  | Statement_goto_computed of expression
   | Statement_continue
   | Statement_break
   | Statement_return of expression option
   | Statement_declaration of declaration
+  (* GNU null statement with attributes, as in __attribute__((fallthrough));
+     like declarations, only allowed as a block item *)
+  | Statement_attribute of attribute_specifiers
+  | Statement_asm of asm_statement
+
+(* GNU asm statement. The operand sections are present up to the last one
+   written: [Some []] is an empty section, [None] an omitted one. *)
+and asm_statement = {
+  asm_qualifiers: asm_qualifier node list;
+  asm_template: string_literal node list;
+  asm_outputs: asm_operand list option;
+  asm_inputs: asm_operand list option;
+  asm_clobbers: string_literal node list list option;
+  asm_labels: identifier list option;
+}
+
+and asm_operand = asm_operand_ node
+and asm_operand_ = {
+  asm_name: identifier option;
+  asm_constraint: string_literal node list;
+  asm_expr: expression;
+}
 
 and expression = expression_ node
 and expression_ =
@@ -52,6 +79,10 @@ and expression_ =
   | Expression_sizeof_type of type_name
   | Expression_alignof_type of type_name
   | Expression_statement_extension of statement
+  (* GNU extensions *)
+  | Expression_label_address of identifier
+  | Expression_va_arg of expression * type_name
+  | Expression_offsetof of type_name * identifier * designator list
 
 and generic_association = generic_association_ node
 and generic_association_ =
@@ -73,13 +104,15 @@ and designator = designator_ node
 and designator_ =
   | Design_dot of identifier
   | Design_index of expression
+  (* GNU range designator: [low ... high] *)
+  | Design_range of expression * expression
 
 and identifier = identifier_ node
 and identifier_ = string
 
 and type_name = type_name_ node
 and type_name_ =
-  Type_name of type_specifier * specifier_qualifier list * abstract_declarator option
+  Type_name of specifier_qualifier specifiers * abstract_declarator option
 
 and declaration = declaration_ node
 and declaration_ =
@@ -98,26 +131,32 @@ and top_declaration = top_declaration_ node
 and top_declaration_ =
   | Top_function_definition of function_definition
   | Top_declaration of declaration
+  (* GNU basic asm at file scope *)
+  | Top_asm of string_literal node list
 
 and enum_specifier = enum_specifier_ node
 and enum_specifier_ =
-  | Enum_name of identifier
+  | Enum_name of attribute_specifiers * identifier
   | Enum_definition of {
+      attrs: attribute_specifiers;
       name: identifier option;
-      members: (identifier * expression option) node list;
+      members: enumerator list;
     }
+
+and enumerator = enumerator_ node
+and enumerator_ = identifier * attribute_specifiers * expression option
 
 and struct_specifier = struct_specifier_ node
 and struct_specifier_ =
-  | Struct_ref of struct_or_union * identifier
-  | Struct_def of struct_or_union * identifier option * struct_declaration list
+  | Struct_ref of struct_or_union * attribute_specifiers * identifier
+  | Struct_def of struct_or_union * attribute_specifiers * identifier option *
+                  struct_declaration list
 
 and struct_or_union = [ `Struct | `Union ] node
 
 and struct_declaration =
   | Struct_assert of static_assert
-  | Struct_declaration of type_specifier *
-                          specifier_qualifier list *
+  | Struct_declaration of specifier_qualifier specifiers *
                           struct_declarator list
 
 and struct_declarator =
@@ -129,6 +168,8 @@ and specifier_qualifier =
   | (expression, type_name) alignment_specifier
   | expression attribute_specifier
   | `Gnu_Extension ] node
+
+and attribute_specifiers = expression attribute_specifier node list
 
 and parameter_type_list =
   | Parameters_fixed of parameter_declaration list
@@ -160,6 +201,8 @@ and declarator =
   | Declarator_function of declarator * parameter_type_list
   | Declarator_other of declarator * identifier list
   | Declarator_pointer of pointer * declarator
+  (* GNU attributes and asm labels following a declarator, never empty *)
+  | Declarator_attributes of declarator * attribute_specifiers
 
 and array_declarator =
   | Array_simple of type_qualifiers
@@ -167,8 +210,17 @@ and array_declarator =
   | Array_static_expr of range * type_qualifiers * expression
   | Array_star of type_qualifiers * range
 
-and declaration_specifiers =
-  type_specifier * declaration_specifier list
+(* The type specifiers of a declaration, with the other specifiers that
+   appear before and after them, in source order. The position matters for
+   GNU attributes: before the type they apply to the declaration, right
+   after a struct definition they apply to the type. *)
+and 'a specifiers = {
+  sp_before: 'a list;
+  sp_type: type_specifier;
+  sp_after: 'a list;
+}
+
+and declaration_specifiers = declaration_specifier specifiers
 
 and declaration_specifier = [
   | storage_class_specifier
@@ -191,6 +243,8 @@ and type_specifier_unique_ =
   | Tsu_struct of struct_specifier
   | Tsu_enum of enum_specifier
   | Tsu_typedef of identifier
+  | Tsu_typeof_expr of expression
+  | Tsu_typeof_type of type_name
 
 and type_specifier_nonunique = type_specifier_nonunique_ node
 and type_specifier_nonunique_ =
@@ -203,7 +257,11 @@ and type_specifier_nonunique_ =
   | Tsnu_signed
   | Tsnu_unsigned
   | Tsnu__Complex
+  | Tsnu__int128
 
 and function_definition =
     Function_definition of
       declaration_specifiers * declarator * declaration list * statement
+
+(* The specifiers other than the type specifiers, ignoring their position *)
+let specifier_list s = s.sp_before @ s.sp_after

@@ -1,4 +1,4 @@
 (library
  (name ast)
  (libraries utils pprint)
- (preprocess (pps ppx_deriving.show)))
+ (preprocess (pps ppx_deriving.show ppx_deriving.eq)))

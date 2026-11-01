@@ -129,8 +129,9 @@ let rec int (e : expr) : int64 =
   | Call _ -> not_constant "function call"
   | Assign _ | Incdec _ -> not_constant "assignment"
   | String _ | Decay _ | Member _ | Deref _ | Index _ | Sizeof_vla _
-  | Compound_literal _ | Stmt_expr _ ->
+  | Compound_literal _ | Stmt_expr _ | Va_arg _ ->
     not_constant "expression"
+  | Label_addr _ -> not_constant "label address"
 
 and truth e =
   if Ty.is_real_float e.ty then float e <> 0.0 else int e <> 0L

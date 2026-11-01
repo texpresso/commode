@@ -767,3 +767,76 @@ The target platform is configurable:
     char a : 3; /* offset 0, bit 0 */
     int b : 17; /* offset 0, bit 0 */
   };
+
+GNU extensions:
+  $ typer gnu.c
+  __asm__(".globl marker");
+  typedef struct __va_list_tag va_list[1];
+  struct empty { /* size 0, align 1 */
+  };
+  enum color {
+    RED = 0,
+    GREEN = 2,
+    BLUE = 3,
+  };
+  struct point { /* size 24, align 4 */
+    int x; /* offset 0 */
+    int y; /* offset 4 */
+    int arr[4]; /* offset 8 */
+  };
+  int sum(int n, ...)
+  {
+    va_list ap;
+    __builtin_va_start(ap, n);
+    int s = 0;
+    for (int i = 0; i < n; i++)
+      s += __builtin_va_arg(ap, int);
+    __builtin_va_end(ap);
+    return s;
+  }
+  int classify(int c)
+  {
+    switch (c)
+    {
+      case 48 ... 57:
+        return 1;
+      case 97 ... 122:
+        c++;
+      ;
+      case 65:
+        return 2;
+    }
+    return 0;
+  }
+  int dispatch(int op)
+  {
+    static void *table[2] = { [0] = &&add, [1] = &&sub };
+    goto *table[op];
+    add:
+    return 1;
+    sub:
+    return 2;
+  }
+  int max(int a, int b)
+  {
+    int m = ({ int _b = b; a > _b ? a : _b; });
+    int *p = &m;
+    return (int)((unsigned long)*p + 16UL);
+  }
+  int lookup[16] = { [0] = 1, [1] = 1, [2] = 1, [3] = 1, [8] = 2, [9] = 2, [10] = 2, [11] = 2, [12] = 2, [13] = 2, [14] = 2, [15] = 2 };
+  unsigned long cycles(void)
+  {
+    unsigned int lo;
+    unsigned int hi;
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    __asm__ volatile("" : : : "memory");
+    __asm__("mov %[src], %[dst]" : [dst] "=r"(lo) : [src] "r"(hi) : "cc");
+    return ((unsigned long)hi << 32) | (unsigned long)lo;
+  }
+  int jump(int x)
+  {
+    __asm__ goto("jmp %l0" : : : : out);
+    return x;
+    out:
+    return -x;
+  }

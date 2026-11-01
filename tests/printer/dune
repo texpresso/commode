@@ -1,0 +1,6 @@
+(test
+ (name random_trees)
+ (libraries c11parser ast pprint))
+
+(cram
+ (deps %{bin:parser} (glob_files *.c)))

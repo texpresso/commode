@@ -38,6 +38,19 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
   open Declarator
   open Ast.Defs
   open Ast.Preast
+
+  let specifiers sp_before sp_type sp_after = { sp_before; sp_type; sp_after }
+
+  let attributes_only (specs : declaration_specifier list) =
+    List.map (fun (s : declaration_specifier) ->
+        match s.t with
+        | #Ast.Defs.attribute_specifier as a -> { t = a; p = s.p }
+        | _ -> Utils.fatal_error s.p "expected a declaration")
+      specs
+
+  let with_attributes d = function
+    | [] -> d
+    | attrs -> Declarator_attributes (d, attrs)
 %}
 
 %token<string> NAME
@@ -140,6 +153,10 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 %token GNU_ASM       "__asm__"
 %token GNU_ATTRIBUTE "__attribute__"
 %token GNU_EXTENSION "__extension__"
+%token TYPEOF "__typeof__"
+%token INT128 "__int128"
+%token BUILTIN_VA_ARG "__builtin_va_arg"
+%token BUILTIN_OFFSETOF "__builtin_offsetof"
 %token<string> COMMENT_SINGLE
 %token<string> COMMENT_MULTI
 %token<Ast.Defs.line_directive> LINE_DIRECTIVE
@@ -180,45 +197,50 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 %%
 
+(* The following lists return a triple: the B's before the first A, the A's,
+   and the remaining B's, in source order. *)
+
 (* A list of A's and B's that contains exactly one A: *)
 
 list_eq1(A, B):
 | A B*
-    { ($1, $2) }
+    { ([], $1, $2) }
 | B list_eq1(A, B)
-    { let (a, b) = $2 in (a, $1 :: b) }
+    { let (b, a, b') = $2 in ($1 :: b, a, b') }
 
 (* A list of A's and B's that contains at least one A: *)
 
 list_ge1(A, B):
 | A B*
-    { ([$1], $2) }
+    { ([], [$1], $2) }
 | A list_ge1(A, B)
-    { let (a, b) = $2 in ($1 :: a, b) }
+    { let (b, a, b') = $2 in ([], $1 :: a, b @ b') }
 | B list_ge1(A, B)
-    { let (a, b) = $2 in (a, $1 :: b) }
+    { let (b, a, b') = $2 in ($1 :: b, a, b') }
 
-(* A list of A's, B's and C's that contains exactly one A and exactly one B: *)
+(* A list of A's, B's and C's that contains exactly one A and exactly one B.
+   The A is dropped, C's are split around B. *)
 
 list_eq1_eq1(A, B, C):
 | A list_eq1(B, C)
-    { let (b, c) = $2 in ($1, b, c) }
+    { $2 }
 | B list_eq1(A, C)
-    { let (a, c) = $2 in (a, $1, c) }
+    { let (c, _, c') = $2 in ([], $1, c @ c') }
 | C list_eq1_eq1(A, B, C)
-    { let (a, b, c) = $2 in (a, b, $1 :: c) }
+    { let (c, b, c') = $2 in ($1 :: c, b, c') }
 
-(* A list of A's, B's and C's that contains exactly one A and at least one B: *)
+(* A list of A's, B's and C's that contains exactly one A and at least one B.
+   The A is dropped, C's are split around the first B. *)
 
 list_eq1_ge1(A, B, C):
 | A list_ge1(B, C)
-    { let (b, c) = $2 in ($1, b, c) }
+    { $2 }
 | B list_eq1(A, C)
-    { let (a, c) = $2 in (a, [$1], c) }
+    { let (c, _, c') = $2 in ([], [$1], c @ c') }
 | B list_eq1_ge1(A, B, C)
-    { let (a, b, c) = $2 in (a, $1 :: b, c) }
+    { let (c, b, c') = $2 in ([], $1 :: b, c @ c') }
 | C list_eq1_ge1(A, B, C)
-    { let (a, b, c) = $2 in (a, b, $1 :: c) }
+    { let (c, b, c') = $2 in ($1 :: c, b, c') }
 
 (* Comma list *)
 
@@ -303,8 +325,17 @@ primary_expression:
     { Expression_string $1 }
 | generic_selection
     { $1 }
-| "__extension__" "(" statement ")"
-    { Expression_statement_extension $3 }
+(* GNU statement expression, usually preceded by __extension__ *)
+| "(" inode(scoped(compound_statement)) ")"
+    { Expression_statement_extension $2 }
+| "__builtin_va_arg" "(" assignment_expression "," type_name ")"
+    { Expression_va_arg ($3, $5) }
+| "__builtin_offsetof" "(" type_name "," general_identifier inode(offsetof_designator)* ")"
+    { Expression_offsetof ($3, $5, $6) }
+
+offsetof_designator:
+| "[" expression "]"      { Design_index $2 }
+| "." general_identifier  { Design_dot $2 }
 
 generic_selection:
 | "_Generic" "(" assignment_expression "," comma_list(inode(generic_association)) ")"
@@ -351,6 +382,8 @@ unary_expression: postfix_expression | inode(unary_expression_) { $1 }
     { Expression_sizeof_type $3 }
 | "_Alignof" "(" type_name ")"
     { Expression_alignof_type $3 }
+| "&&" general_identifier
+    { Expression_label_address $2 }
 
 unary_operator:
 | "&" { `U_address_of }
@@ -522,18 +555,18 @@ declaration_specifier:
 
 declaration_specifiers:
 | list_eq1(type_specifier_unique, declaration_specifier)
-    { let ts, ds = $1 in (Ts_unique ts, ds) }
+    { let b, ts, a = $1 in specifiers b (Ts_unique ts) a }
 | list_ge1(type_specifier_nonunique, declaration_specifier)
-    { let ts, ds = $1 in (Ts_nonunique ts, ds) }
+    { let b, ts, a = $1 in specifiers b (Ts_nonunique ts) a }
 
 (* [declaration_specifiers_typedef] is analogous to [declaration_specifiers],
    but requires the ["typedef"] keyword to be present (exactly once). *)
 
 declaration_specifiers_typedef:
 | list_eq1_eq1("typedef", type_specifier_unique,    declaration_specifier)
-    { let _, ts, ds = $1 in (Ts_unique ts, ds) }
+    { let b, ts, a = $1 in specifiers b (Ts_unique ts) a }
 | list_eq1_ge1("typedef", type_specifier_nonunique, declaration_specifier)
-    { let _, ts, ds = $1 in (Ts_nonunique ts, ds) }
+    { let b, ts, a = $1 in specifiers b (Ts_nonunique ts) a }
 
 (* The parameter [declarator] in [init_declarator_list] and [init_declarator]
    is instantiated with [declarator_varname] or [declarator_typedefname]. *)
@@ -571,6 +604,7 @@ type_specifier_nonunique: inode(type_specifier_nonunique_) { $1 }
 | "signed"   { Tsnu_signed   }
 | "unsigned" { Tsnu_unsigned }
 | "_Complex" { Tsnu__Complex }
+| "__int128" { Tsnu__int128 }
 
 (* A type specifier which cannot appear together with other type specifiers. *)
 
@@ -582,30 +616,33 @@ type_specifier_unique: inode(type_specifier_unique_) { $1 }
 | struct_or_union_specifier { Tsu_struct  $1 }
 | enum_specifier            { Tsu_enum    $1 }
 | typedef_name_spec         { Tsu_typedef $1 }
+| "__typeof__" "(" expression ")" { Tsu_typeof_expr $3 }
+| "__typeof__" "(" type_name ")"  { Tsu_typeof_type $3 }
 
 %inline struct_or_union_specifier: inode(struct_or_union_specifier_) { $1 }
 struct_or_union_specifier_:
 | inode(struct_or_union) attribute_specifier*
     general_identifier? "{" struct_declaration_list "}"
-    { Struct_def ($1, $3, $5 ) }
+    { Struct_def ($1, $2, $3, $5) }
 | inode(struct_or_union) attribute_specifier*
     general_identifier
-    { Struct_ref ($1, $3) }
+    { Struct_ref ($1, $2, $3) }
 
 struct_or_union:
 | "struct" { `Struct }
 | "union"  { `Union }
 
+(* GNU C allows empty structures *)
 %inline struct_declaration_list: struct_declaration_list_ { List.rev $1 }
 struct_declaration_list_:
-| struct_declaration
-    { [$1] }
+| (* empty *)
+    { [] }
 | struct_declaration_list_ struct_declaration
     { $2 :: $1 }
 
 struct_declaration:
 | specifier_qualifier_list opt_comma_list(struct_declarator) ";"
-    { Struct_declaration (fst $1, snd $1, $2) }
+    { Struct_declaration ($1, $2) }
 | static_assert_declaration
     { Struct_assert $1 }
 
@@ -614,9 +651,9 @@ struct_declaration:
 
 specifier_qualifier_list:
 | list_eq1(type_specifier_unique, specifier_qualifier_list_flag)
-    { (Ts_unique (fst $1), snd $1) }
+    { let b, ts, a = $1 in specifiers b (Ts_unique ts) a }
 | list_ge1(type_specifier_nonunique, specifier_qualifier_list_flag)
-    { (Ts_nonunique (fst $1), snd $1) }
+    { let b, ts, a = $1 in specifiers b (Ts_nonunique ts) a }
 
 specifier_qualifier_list_flag:
 | type_qualifier
@@ -631,14 +668,17 @@ struct_declarator:
 
 %inline enum_specifier: inode(enum_specifier_) { $1 }
 enum_specifier_:
-| "enum" general_identifier? "{" comma_list_comma(inode(enumerator)) "}"
-    { Enum_definition { name = $2; members = $4 } }
-| "enum" general_identifier
-    { Enum_name $2 }
+| "enum" attribute_specifier* general_identifier?
+    "{" comma_list_comma(inode(enumerator)) "}"
+    { Enum_definition { attrs = $2; name = $3; members = $5 } }
+| "enum" attribute_specifier* general_identifier
+    { Enum_name ($2, $3) }
 
 enumerator:
-| general_identifier                         { declare_varname $1.t; ($1, None) }
-| general_identifier "=" constant_expression { declare_varname $1.t; ($1, Some $3) }
+| general_identifier attribute_specifier*
+    { declare_varname $1.t; ($1, $2, None) }
+| general_identifier attribute_specifier* "=" constant_expression
+    { declare_varname $1.t; ($1, $2, Some $4) }
 
 atomic_type_specifier:
 | "_Atomic" "(" type_name ")"
@@ -665,14 +705,22 @@ alignment_specifier_:
 | "_Alignas" "(" constant_expression ")"
     { `Align_as_expr $3 }
 
-attribute_specifier: inode(attribute_specifier_) { $1 }
-attribute_specifier_:
-| "__extension__"
-    { `Gnu_Extension }
+(* asm labels are only allowed after a declarator: in specifiers they would
+   conflict with asm statements and file-scope asm *)
+attribute_specifier:
+| inode("__extension__" { `Gnu_Extension })
+| gnu_attribute
+    { $1 }
+
+gnu_attribute: inode(gnu_attribute_) { $1 }
+%inline gnu_attribute_:
 | "__attribute__" "(" "(" comma_list(attribute) ")" ")"
     { `Gnu_Attribute $4 }
-| "__asm__" "(" argument_list ")"
-    { `Gnu_Asm $3 }
+
+declarator_attribute:
+| attribute_specifier
+| inode("__asm__" "(" argument_list ")" { `Gnu_Asm $3 })
+    { $1 }
 
 attribute_identifier:
 | node(keyword) | general_identifier { $1 }
@@ -686,10 +734,11 @@ attribute:
     { ($1, Some $3) }
 
 declarator:
-| direct_declarator attribute_specifier*
-    { let d, dd = $1 in other_declarator d, dd }
-| pointer direct_declarator attribute_specifier*
-    { let d, dd = $2 in other_declarator d, Declarator_pointer ($1, dd) }
+| direct_declarator declarator_attribute*
+    { let d, dd = $1 in other_declarator d, with_attributes dd $2 }
+| pointer direct_declarator declarator_attribute*
+    { let d, dd = $2 in
+      other_declarator d, with_attributes (Declarator_pointer ($1, dd)) $3 }
 
 (* The occurrences of [save_context] inside [direct_declarator] and
    [direct_abstract_declarator] seem to serve no purpose. In fact, they are
@@ -744,7 +793,7 @@ parameter_declaration: inode(parameter_declaration_) { $1 }
 type_name: inode(type_name_) { $1 }
 %inline type_name_:
 | specifier_qualifier_list abstract_declarator?
-    { Type_name (fst $1, snd $1, $2) }
+    { Type_name ($1, $2) }
 
 abstract_declarator:
 | direct_abstract_declarator  { $1 }
@@ -780,6 +829,7 @@ designation:
 
 designator:
 | "[" constant_expression "]" { Design_index $2 }
+| "[" constant_expression "..." constant_expression "]" { Design_range ($2, $4) }
 | "." general_identifier      { Design_dot $2 }
 
 static_assert_declaration:
@@ -790,6 +840,7 @@ statement: inode(statement_) { $1 }
 %inline statement_:
 | labeled_statement
 | scoped(compound_statement)
+| asm_statement
 | expression_statement
 | scoped(selection_statement)
 | scoped(iteration_statement)
@@ -797,10 +848,12 @@ statement: inode(statement_) { $1 }
     { $1 }
 
 labeled_statement:
-| general_identifier ":" statement
-    { Statement_label { name = $1; body = $3 } }
+| general_identifier ":" gnu_attribute* statement
+    { Statement_label { name = $1; attrs = $3; body = $4 } }
 | "case" constant_expression ":" statement
     { Statement_case { case = $2; body = $4 } }
+| "case" constant_expression "..." constant_expression ":" statement
+    { Statement_case_range { low = $2; high = $4; body = $6 } }
 | range("default") ":" statement
     { Statement_default { default = $1; body = $3 } }
 
@@ -808,9 +861,56 @@ compound_statement:
 | "{" block_item* "}"
     { Statement_compound $2 }
 
+(* A null statement with attributes is parsed like a declaration without
+   type specifiers, to share the prefix of attributes *)
 block_item:
 | inode(declaration { Statement_declaration $1 })
+| inode(declaration_specifier+ ";" { Statement_attribute (attributes_only $1) })
 | statement         { $1 }
+
+asm_statement:
+| "__asm__" q = asm_qualifier* "(" t = string_literals a = asm_outputs ")" ";"
+    { let asm_outputs, asm_inputs, asm_clobbers, asm_labels = a in
+      Statement_asm { asm_qualifiers = q; asm_template = t;
+                      asm_outputs; asm_inputs; asm_clobbers; asm_labels } }
+
+asm_qualifier: inode(asm_qualifier_) { $1 }
+%inline asm_qualifier_:
+| "volatile" { `volatile }
+| "inline"   { `inline }
+| "goto"     { `goto }
+
+asm_outputs:
+| (* empty *)
+    { None, None, None, None }
+| ":" o = opt_comma_list(asm_operand) r = asm_inputs
+    { let i, c, l = r in Some o, i, c, l }
+
+asm_inputs:
+| (* empty *)
+    { None, None, None }
+| ":" i = opt_comma_list(asm_operand) r = asm_clobbers
+    { let c, l = r in Some i, c, l }
+
+asm_clobbers:
+| (* empty *)
+    { None, None }
+| ":" c = opt_comma_list(string_literals) l = asm_labels
+    { Some c, l }
+
+asm_labels:
+| (* empty *)
+    { None }
+| ":" l = opt_comma_list(general_identifier)
+    { Some l }
+
+asm_operand: inode(asm_operand_) { $1 }
+%inline asm_operand_:
+| n = ioption(delimited("[", general_identifier, "]"))
+  c = string_literals "(" e = expression ")"
+    { { asm_name = n; asm_constraint = c; asm_expr = e } }
+
+string_literals: inode(STRING_LITERAL)+ { $1 }
 
 expression_statement:
 | ";"            { Statement_skip }
@@ -837,6 +937,8 @@ iteration_statement:
 jump_statement:
 | "goto" general_identifier ";"
     { Statement_goto $2 }
+| "goto" "*" expression ";"
+    { Statement_goto_computed $3 }
 | "continue" ";"
     { Statement_continue }
 | "break" ";"
@@ -861,6 +963,7 @@ external_declarations:
 external_declaration:
 | function_definition { Top_function_definition $1 }
 | declaration         { Top_declaration $1 }
+| "__asm__" "(" string_literals ")" ";" { Top_asm $3 }
 
 function_definition1:
 | declaration_specifiers declarator_varname
@@ -922,3 +1025,7 @@ keyword:
 | "__attribute__"    { "__attribute__"  }
 | "__extension__"    { "__extension__"  }
 | "__asm__"          { "__asm__"  }
+| "__typeof__"       { "__typeof__" }
+| "__int128"         { "__int128" }
+| "__builtin_va_arg" { "__builtin_va_arg" }
+| "__builtin_offsetof" { "__builtin_offsetof" }
