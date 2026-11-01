@@ -14,10 +14,17 @@
    - Compiler builtins, whose names start with __builtin_, are not
      primitives.
 
-   The kernel can then be printed with the primitives renamed (by
-   prefixing them, to avoid clashes with existing external functions) and
-   without its unreachable definitions, together with a header declaring
-   the primitives and the types they need. *)
+   The kernel is then printed so that it crosses its boundary only through
+   function calls, declared in generated headers:
+   - it calls the primitives under new names (prefixed, to avoid clashes
+     with existing external functions), and reaches the variables it uses
+     without defining them through accessors: [x] becomes [( *prim_x())];
+   - the outside reaches the kernel through an interface header, where the
+     variables of the kernel are deeply const; a variable that the outside
+     writes gets a setter, part of the kernel;
+   - its unreachable definitions are removed.
+   A default implementation of the primitives calls the original functions;
+   variadic ones need a thunk in assembly. *)
 
 open Typing.Types
 
@@ -58,12 +65,24 @@ type collector = {
   mutable escapes: (var * var) list;
   (* static local variables, defined in the function *)
   mutable statics: (var * init option) list;
+  (* variables assigned, or whose address is taken *)
+  mutable writes: var list;
+  mutable addrs: var list;
   accessed: (int, unit) Hashtbl.t;
 }
+
+let collector accessed =
+  { refs = []; escapes = []; statics = []; writes = []; addrs = []; accessed }
 
 let rec strip e = match e.e with
   | Decay e | Cast {implicit = true; arg = e} -> strip e
   | _ -> e
+
+(* The variable an lvalue is part of, or points into *)
+let rec root e = match e.e with
+  | Var v -> Some v
+  | Member (e, _) | Index (e, _) | Decay e | Deref e | Cast {arg = e; _} -> root e
+  | _ -> None
 
 let rec ty_refs c t =
   match t.desc with
@@ -83,23 +102,27 @@ and expr c e =
     begin match (strip f).e with
       | Var v when v.v_global ->
         c.refs <- (v, Call) :: c.refs;
-        (* functions whose address escapes in the arguments *)
         List.iter (fun a ->
-            let fns = { c with refs = []; escapes = []; statics = [] } in
+            (* functions whose address escapes in the arguments *)
+            let fns = collector (Hashtbl.create 7) in
             expr fns a;
             List.iter (function
-                | (fn, Ref) when Typing.Types.Ty.is_function fn.v_ty ->
+                | (fn, Ref) when Ty.is_function fn.v_ty ->
                   c.escapes <- (v, fn) :: c.escapes
                 | _ -> ()) fns.refs;
-            c.refs <- fns.refs @ c.refs;
-            c.statics <- fns.statics @ c.statics;
-            c.escapes <- fns.escapes @ c.escapes)
+            expr c a)
           args
       | _ -> expr c f; List.iter (expr c) args
     end
-  | Unop (_, e) | Incdec (_, e) | Cast {arg = e; _} | Decay e | Member (e, _)
-  | Addr e | Deref e | Va_arg e -> expr c e
-  | Binop (_, a, b) | Assign (_, a, b) | Comma (a, b) | Index (a, b) ->
+  | Incdec (_, e) ->
+    Option.iter (fun v -> c.writes <- v :: c.writes) (root e); expr c e
+  | Assign (_, a, b) ->
+    Option.iter (fun v -> c.writes <- v :: c.writes) (root a); expr c a; expr c b
+  | Addr e ->
+    Option.iter (fun v -> c.addrs <- v :: c.addrs) (root e); expr c e
+  | Unop (_, e) | Cast {arg = e; _} | Decay e | Member (e, _)
+  | Deref e | Va_arg e -> expr c e
+  | Binop (_, a, b) | Comma (a, b) | Index (a, b) ->
     expr c a; expr c b
   | Cond (a, b, d) -> expr c a; expr c b; expr c d
   | Sizeof_vla t -> ty_refs c t
@@ -140,6 +163,13 @@ and stmt c = function
 
 (* Linking *)
 
+(* How the outside uses a kernel symbol *)
+type export = {
+  mutable x_users: string list;
+  mutable x_written: bool;
+  mutable x_addr: bool;
+}
+
 type t = {
   tus: tu list;
   (* kernel definitions *)
@@ -151,13 +181,12 @@ type t = {
   accessed: (int, unit) Hashtbl.t;
   entries: string list;
   reachable: (sym, unit) Hashtbl.t;
-  (* primitives: name, declaration of the first unit that uses it, whether
-     it is called, and the kernel definitions that use it *)
   prims: (string, prim) Hashtbl.t;
-  (* kernel symbols referred to from outside *)
-  exported: (string, unit) Hashtbl.t;
+  (* kernel symbols used outside of the kernel *)
+  exported: (string, export) Hashtbl.t;
 }
 
+(* A primitive, with its declaration in the first unit that uses it *)
 and prim = {
   p_var: var;
   p_tu: tu;
@@ -180,7 +209,7 @@ let defined_var = function
 let scan_unit accessed tu f =
   List.iter (fun d ->
       if is_definition d then begin
-        let c = { refs = []; escapes = []; statics = []; accessed } in
+        let c = collector accessed in
         begin match d with
           | D_func {body; params; _} ->
             List.iter (fun p -> ty_refs c p.v_ty) params;
@@ -191,20 +220,28 @@ let scan_unit accessed tu f =
         f (defined_var d) c;
         (* static locals are definitions too *)
         List.iter (fun (v, i) ->
-            let c' = { refs = []; escapes = []; statics = []; accessed } in
+            let c' = collector accessed in
             Option.iter (init c') i;
             f v c')
           c.statics
       end)
     tu.program
 
-let display_name v = v.v_name
+let add_user users name = if List.mem name users then users else name :: users
 
 let analyze ?(entries = []) (tus : tu list) =
   let accessed = Hashtbl.create 97 in
   let nodes = Hashtbl.create 997 in
   let outside_defs = Hashtbl.create 97 in
-  let outside_refs = Hashtbl.create 97 in
+  let outside_uses = Hashtbl.create 97 in
+  let use name =
+    match Hashtbl.find_opt outside_uses name with
+    | Some x -> x
+    | None ->
+      let x = { x_users = []; x_written = false; x_addr = false } in
+      Hashtbl.add outside_uses name x;
+      x
+  in
   List.iter (fun tu ->
       if tu.kernel then
         scan_unit accessed tu (fun v c ->
@@ -220,14 +257,22 @@ let analyze ?(entries = []) (tus : tu list) =
       else
         scan_unit (Hashtbl.create 7) tu (fun v c ->
             if is_external v then Hashtbl.replace outside_defs v.v_name tu;
+            let user = v.v_name in
             List.iter (fun (r, _) ->
-                if is_external r then Hashtbl.replace outside_refs r.v_name ())
-              c.refs))
+                if is_external r then begin
+                  let x = use r.v_name in
+                  x.x_users <- add_user x.x_users user
+                end)
+              c.refs;
+            List.iter (fun r -> if is_external r then (use r.v_name).x_written <- true)
+              c.writes;
+            List.iter (fun r -> if is_external r then (use r.v_name).x_addr <- true)
+              c.addrs))
     tus;
   let exported = Hashtbl.create 97 in
-  Hashtbl.iter (fun name () ->
-      if Hashtbl.mem nodes (Ext name) then Hashtbl.replace exported name ())
-    outside_refs;
+  Hashtbl.iter (fun name x ->
+      if Hashtbl.mem nodes (Ext name) then Hashtbl.replace exported name x)
+    outside_uses;
   let entries = match entries with
     | _ :: _ ->
       List.iter (fun e ->
@@ -263,8 +308,7 @@ let analyze ?(entries = []) (tus : tu list) =
                   p
               in
               if use = Call then p.p_called <- true else p.p_referenced <- true;
-              let user = display_name n.n_var in
-              if not (List.mem user p.p_users) then p.p_users <- user :: p.p_users
+              p.p_users <- add_user p.p_users n.n_var.v_name
             | Ext _ | Int _ -> ())
         n.n_refs
     end
@@ -278,6 +322,10 @@ let sorted_prims t =
 
 let is_function_prim p = Ty.is_function p.p_var.v_ty
 
+let entry_node t name = Hashtbl.find t.nodes (Ext name)
+
+let is_variable n = not (Ty.is_function n.n_var.v_ty)
+
 (* Functions of the kernel whose address is passed to a primitive *)
 let callbacks t =
   Hashtbl.fold (fun s n acc ->
@@ -285,7 +333,7 @@ let callbacks t =
         List.fold_left (fun acc (callee, fn) ->
             if Hashtbl.mem t.prims callee.v_name
             && Hashtbl.mem t.nodes (sym_of fn) then
-              (display_name n.n_var, callee.v_name, fn.v_name) :: acc
+              (n.n_var.v_name, callee.v_name, fn.v_name) :: acc
             else acc)
           acc n.n_escapes
       else acc)
@@ -295,126 +343,146 @@ let callbacks t =
 (* The state of the kernel: its reachable variables *)
 let state t =
   Hashtbl.fold (fun s n acc ->
-      if Hashtbl.mem t.reachable s && not (Ty.is_function n.n_var.v_ty)
-      then (s, n) :: acc else acc)
+      if Hashtbl.mem t.reachable s && is_variable n then (s, n) :: acc else acc)
     t.nodes []
   |> List.sort (fun (_, a) (_, b) -> compare (a.n_tu.path, a.n_var.v_name)
                                        (b.n_tu.path, b.n_var.v_name))
 
-(* Printing *)
+(* Naming *)
 
-let size_of t = try Some (Ty.size t) with Ty.Incomplete -> None
+type names = {
+  prefix: string;
+  setter_prefix: string;
+}
 
-let report oc t =
-  let pr fmt = Printf.fprintf oc fmt in
-  let kernel = List.filter (fun tu -> tu.kernel) t.tus in
-  let functions, reached = Hashtbl.fold (fun s n (f, r) ->
-      if Ty.is_function n.n_var.v_ty then
-        f + 1, if Hashtbl.mem t.reachable s then r + 1 else r
-      else f, r) t.nodes (0, 0) in
-  pr "Kernel: %d translation units, %d functions, %d reachable from %d entry points\n"
-    (List.length kernel) functions reached (List.length t.entries);
-  pr "\nEntry points:\n";
-  List.iter (fun e -> pr "  %s\n" e) t.entries;
-  let prims = sorted_prims t in
-  let funs, data = List.partition (fun (_, p) -> is_function_prim p) prims in
-  let origin name = match Hashtbl.find_opt t.outside_defs name with
-    | Some tu -> "defined in " ^ tu.path
-    | None -> "external"
+let default_names = { prefix = "prim_"; setter_prefix = "kernel_set_" }
+
+(* The kernel variables written from outside, that get a setter *)
+let written t =
+  List.filter (fun e ->
+      let n = entry_node t e in
+      is_variable n && (Hashtbl.find_opt t.exported e
+                        |> Option.fold ~none:false ~some:(fun x -> x.x_written)))
+    t.entries
+
+(* A setter can be generated for scalars, structs and unions *)
+let settable n = not (Ty.is_array n.n_var.v_ty)
+
+let check_names names t =
+  let taken n =
+    Hashtbl.mem t.nodes (Ext n) || Hashtbl.mem t.outside_defs n || Hashtbl.mem t.prims n in
+  let check name n =
+    if taken n then
+      failwith (Printf.sprintf "renaming '%s' to '%s' clashes with an existing symbol" name n)
   in
-  let users p =
-    let l = List.rev p.p_users in
-    let n = List.length l in
-    let shown = List.filteri (fun i _ -> i < 4) l in
-    String.concat ", " shown ^ (if n > 4 then Printf.sprintf ", ... (%d)" n else "")
-  in
-  pr "\nPrimitive functions (%d):\n" (List.length funs);
-  List.iter (fun (name, p) ->
-      Typing.Cprint.prepare p.p_tu.program;
-      pr "  %s;\n      %s%s; used by %s\n"
-        (Typing.Cprint.ty_decl ~name p.p_var.v_ty) (origin name)
-        (if p.p_referenced then ", address taken" else "") (users p))
-    funs;
-  pr "\nPrimitive data (%d):\n" (List.length data);
-  List.iter (fun (name, p) ->
-      Typing.Cprint.prepare p.p_tu.program;
-      pr "  %s;\n      %s; used by %s\n"
-        (Typing.Cprint.ty_decl ~name p.p_var.v_ty) (origin name) (users p))
-    data;
-  let cbs = callbacks t in
-  pr "\nKernel functions passed to primitives (%d):\n" (List.length cbs);
-  List.iter (fun (user, callee, fn) -> pr "  %s, passed to %s in %s\n" fn callee user) cbs;
-  let shared = Hashtbl.fold (fun name () acc ->
-      match Hashtbl.find_opt t.nodes (Ext name) with
-      | Some n when not (Ty.is_function n.n_var.v_ty) -> name :: acc
-      | _ -> acc) t.exported [] |> List.sort compare in
-  pr "\nKernel variables used outside of the kernel (%d):\n" (List.length shared);
-  List.iter (fun n -> pr "  %s\n" n) shared;
-  let st = state t in
-  let total = List.fold_left (fun acc (_, n) ->
-      acc + Option.value (size_of n.n_var.v_ty) ~default:0) 0 st in
-  pr "\nKernel state: %d variables, %d bytes\n" (List.length st) total;
-  List.iter (fun (s, n) ->
-      pr "  %s%s: %s bytes (%s)\n" n.n_var.v_name
-        (match s with Int _ -> " [static]" | Ext _ -> "")
-        (match size_of n.n_var.v_ty with Some s -> string_of_int s | None -> "?")
-        (Filename.basename n.n_tu.path))
-    st
+  Hashtbl.iter (fun name _ -> check name (names.prefix ^ name)) t.prims;
+  List.iter (fun e -> check e (names.setter_prefix ^ e)) (written t)
 
-(* The new names of the primitives in the kernel; data primitives are
-   renamed only with [~rename_data:true], since their default
-   implementation cannot be an alias *)
-let renaming ?(rename_data = false) ~prefix t =
-  let renamed name = match Hashtbl.find_opt t.prims name with
-    | Some p -> is_function_prim p || rename_data
-    | None -> false
-  in
-  (* the new names must not clash with existing symbols *)
-  Hashtbl.iter (fun name p ->
-      if renamed name then begin
-        let n = prefix ^ name in
-        if Hashtbl.mem t.nodes (Ext n) || Hashtbl.mem t.outside_defs n
-        || Hashtbl.mem t.prims n then
-          failwith (Printf.sprintf "renaming '%s' to '%s' clashes with an existing symbol"
-                      name n);
-        ignore p
-      end)
-    t.prims;
-  fun v -> if is_external v && renamed v.v_name then Some (prefix ^ v.v_name) else None
+(* The new names of the function primitives *)
+let renaming names t v =
+  match Hashtbl.find_opt t.prims v.v_name with
+  | Some p when is_external v && is_function_prim p -> Some (names.prefix ^ v.v_name)
+  | _ -> None
 
-(* Print a kernel unit with the primitives renamed, and without its
-   unreachable definitions *)
-let print_unit ~rename oc t tu =
-  let config = { Typing.Cprint.default_config with rename } in
-  let program = List.filter (fun d ->
-      not (is_definition d) || Hashtbl.mem t.reachable (sym_of (defined_var d)))
+(* The accessor of a data primitive: a function returning its address *)
+let accessor names p =
+  { p.p_var with v_name = names.prefix ^ p.p_var.v_name; v_id = fresh_id ();
+                 v_storage = Extern;
+                 v_ty = Ty.mk (Func { ret = Ty.ptr p.p_var.v_ty; params = [];
+                                      proto = true; variadic = false }) }
+
+let call_of fn args ret =
+  let fty = fn.v_ty in
+  Expr.mk ret (Call (Expr.mk (Ty.ptr fty) (Decay (Expr.mk fty (Var fn))), args))
+
+let extern_decl ?(spec = no_spec) var =
+  D_var {var; storage = Extern; spec; ty = var.v_ty; init = None}
+
+(* The specifiers of the first declaration of [v] in [p] *)
+let spec_of p v =
+  List.find_map (function
+      | D_var {var; spec; _} | D_func {var; spec; _} when var == v -> Some spec
+      | _ -> None) p
+  |> Option.value ~default:no_spec
+
+(* The setter of a kernel variable *)
+let setter names n =
+  let v = n.n_var in
+  let ty = Ty.unqual v.v_ty in
+  let value = { v with v_name = "value"; v_id = fresh_id (); v_ty = ty;
+                       v_storage = Auto; v_global = false } in
+  let fty = Ty.mk (Func { ret = Ty.void; params = [{ pname = Some "value"; pty = ty }];
+                          proto = true; variadic = false }) in
+  let var = { v with v_name = names.setter_prefix ^ v.v_name; v_id = fresh_id ();
+                     v_ty = fty; v_storage = Auto } in
+  let assign = Expr.mk ty (Assign (None, Expr.mk v.v_ty (Var v), Expr.mk ty (Var value))) in
+  var, D_func {var; storage = Auto; spec = no_spec; ty = fty; params = [value];
+               body = S_block [S_expr assign]}
+
+(* The kernel *)
+
+(* Print a kernel unit: function primitives renamed, data primitives
+   through their accessors, without the unreachable definitions, and with
+   the setters of the variables it defines *)
+let print_unit names oc t tu =
+  let accessors = Hashtbl.create 7 in
+  let data name = match Hashtbl.find_opt t.prims name with
+    | Some p when not (is_function_prim p) ->
+      Some (match Hashtbl.find_opt accessors name with
+          | Some a -> a
+          | None -> let a = accessor names p in Hashtbl.add accessors name a; a)
+    | _ -> None
+  in
+  let through_accessor e = match e.e with
+    | Var v when is_external v ->
+      begin match data v.v_name with
+        | Some a -> Expr.mk e.ty (Deref (call_of a [] (Ty.ptr v.v_ty)))
+        | None -> e
+      end
+    | _ -> e
+  in
+  let program = List.filter_map (fun d ->
+      match d with
+      | _ when is_definition d && not (Hashtbl.mem t.reachable (sym_of (defined_var d))) ->
+        None
+      | D_var {var; _} when is_external var && data var.v_name <> None ->
+        Some (extern_decl (Option.get (data var.v_name)))
+      | d -> Some d)
       tu.program in
-  Typing.Cprint.program ~config oc program
+  let program = Typing.Rewrite.program through_accessor program in
+  let setters = List.filter_map (fun e ->
+      let n = entry_node t e in
+      if n.n_tu == tu && settable n then Some (snd (setter names n)) else None)
+      (written t) in
+  let config = { Typing.Cprint.default_config with rename = renaming names t } in
+  Typing.Cprint.program ~config oc (program @ setters)
 
-(* The header of the primitives: the declarations of the types they need,
-   then their prototypes. A struct or union is defined if the kernel uses
-   it by value or accesses its members, otherwise it is only declared. *)
-let header ~rename ~guard oc t =
+(* Headers *)
+
+(* An item of a header: declarations printed for a unit, after the types
+   they need *)
+type item = {
+  it_tu: tu;
+  it_types: ty list;
+  it_lines: unit -> string list;
+}
+
+(* Print a header: the declarations of the types the items need, then the
+   items. A struct or union is defined if the kernel uses it by value or
+   accesses its members, otherwise it is only declared. *)
+let header ~config ~guard ~title oc t (items : item list) =
   let pr fmt = Printf.fprintf oc fmt in
-  let fwd = Buffer.create 256 and body = Buffer.create 4096 and protos = Buffer.create 4096 in
+  let fwd = Buffer.create 256 and body = Buffer.create 4096 and decls = Buffer.create 4096 in
   let emitted_fwd = Hashtbl.create 97 and emitted = Hashtbl.create 97 in
   let add buf lines = List.iter (fun l -> Buffer.add_string buf l; Buffer.add_char buf '\n') lines in
-  let by_tu = Hashtbl.create 7 in
-  List.iter (fun (name, p) ->
-      Hashtbl.replace by_tu p.p_tu.path
-        ((name, p) :: Option.value (Hashtbl.find_opt by_tu p.p_tu.path) ~default:[]))
-    (sorted_prims t);
   List.iter (fun tu ->
-      match Hashtbl.find_opt by_tu tu.path with
-      | None -> ()
-      | Some prims ->
-        let prims = List.rev prims in
-        Typing.Cprint.prepare ~config:{ Typing.Cprint.default_config with rename } tu.program;
-        let typedefs = Hashtbl.create 97 and tags = Hashtbl.create 97 in
-        List.iter (fun d -> match d with
+      match List.filter (fun it -> it.it_tu == tu) items with
+      | [] -> ()
+      | items ->
+        Typing.Cprint.prepare ~config tu.program;
+        let typedefs = Hashtbl.create 97 in
+        List.iter (function
             | D_typedef {name; ty; _} -> Hashtbl.replace typedefs name ty
-            | D_tag {desc = Compound c; _} -> Hashtbl.replace tags c.c_id d
-            | D_tag {desc = Enum e; _} -> Hashtbl.replace tags e.e_id d
             | _ -> ())
           tu.program;
         let need_typedef = Hashtbl.create 97 and need_tag = Hashtbl.create 97 in
@@ -443,7 +511,7 @@ let header ~rename ~guard oc t =
             | Enum e -> Hashtbl.replace need_tag e.e_id ()
             | _ -> ()
         in
-        List.iter (fun (_, p) -> need ~complete:true p.p_var.v_ty) prims;
+        List.iter (fun it -> List.iter (need ~complete:true) it.it_types) items;
         Hashtbl.iter (fun id c ->
             if not (Hashtbl.mem need_tag id) then
               let line = Typing.Cprint.compound_name c ^ ";" in
@@ -469,51 +537,222 @@ let header ~rename ~guard oc t =
               add body (Typing.Cprint.decl_lines 0 d)
             | _ -> ())
           tu.program;
-        List.iter (fun (name, p) ->
-            (* the specifiers of a declaration of the primitive *)
-            let spec = List.find_map (function
-                | D_var {var; spec; _} when var == p.p_var -> Some spec
-                | _ -> None) tu.program |> Option.value ~default:no_spec in
-            let spec = { spec with inline = false; asm_label = None } in
-            let users = String.concat ", " (List.rev p.p_users) in
-            let users = if String.length users > 60 then String.sub users 0 57 ^ "..." else users in
-            add protos [Printf.sprintf "/* %s, used by %s */" name users];
-            add protos (Typing.Cprint.decl_lines 0
-                          (D_var {var = p.p_var; storage = Extern; spec;
-                                  ty = p.p_var.v_ty; init = None})))
-          prims)
+        List.iter (fun it -> add decls (it.it_lines ())) items)
     t.tus;
-  pr "/* Primitives of the kernel, generated by commode */\n\n";
+  pr "/* %s, generated by commode */\n\n" title;
   pr "#ifndef %s\n#define %s\n\n" guard guard;
   if Buffer.length fwd > 0 then pr "%s\n" (Buffer.contents fwd);
   if Buffer.length body > 0 then pr "%s\n" (Buffer.contents body);
-  pr "%s\n#endif\n" (Buffer.contents protos)
+  pr "%s#endif\n" (Buffer.contents decls)
 
-(* A default implementation of the renamed function primitives: each one
-   jumps to the original function, which works for variadic functions *)
-let thunks ~rename oc t =
-  let pr fmt = Printf.fprintf oc fmt in
-  let target = !Target.current in
-  let jump = match target.name with
-    | "x86_64-linux" -> fun s -> "jmp " ^ s ^ "@PLT"
-    | "aarch64-linux" -> fun s -> "b " ^ s
-    | n -> failwith (Printf.sprintf "no thunks for target %s" n)
-  in
-  pr "/* Default primitives, generated by commode: aliases of the original\n   functions */\n";
-  pr "  .text\n";
-  List.iter (fun (name, p) ->
-      match rename p.p_var with
-      | Some n when is_function_prim p ->
-        (* the symbol of the original function, after its asm label *)
-        let label = List.find_map (function
-            | D_var {var; spec = {asm_label = Some l; _}; _} when var == p.p_var -> Some l
-            | _ -> None) p.p_tu.program in
-        let sym = match label with
-          | Some ls ->
-            String.concat "" (List.map (fun l -> String.sub l 1 (String.length l - 2)) ls)
-          | None -> name
+let users_comment name users =
+  let users = String.concat ", " (List.rev users) in
+  let users = if String.length users > 60 then String.sub users 0 57 ^ "..." else users in
+  Printf.sprintf "/* %s, used by %s */" name users
+
+(* The header of the primitives *)
+let prims_header names ~guard oc t =
+  let config = { Typing.Cprint.default_config with rename = renaming names t } in
+  let items = List.map (fun (name, p) ->
+      let lines () =
+        let decl =
+          if is_function_prim p then
+            let spec = { (spec_of p.p_tu.program p.p_var) with inline = false;
+                                                             asm_label = None } in
+            extern_decl ~spec p.p_var
+          else extern_decl (accessor names p)
         in
-        pr "  .globl %s\n  .type %s, @function\n%s:\n  %s\n" n n n (jump sym)
-      | _ -> ())
-    (sorted_prims t);
-  pr "  .section .note.GNU-stack,\"\",@progbits\n"
+        users_comment name p.p_users :: Typing.Cprint.decl_lines 0 decl
+      in
+      { it_tu = p.p_tu; it_types = [p.p_var.v_ty]; it_lines = lines })
+      (sorted_prims t) in
+  header ~config ~guard ~title:"Primitives of the kernel" oc t items
+
+(* A type whose objects cannot be modified, even through pointers *)
+let rec deep_const t =
+  match t.desc with
+  | Func _ -> t
+  | Ptr p -> Ty.with_const { t with desc = Ptr (deep_const p); alias = None }
+  (* the qualifiers of an array type are those of its elements *)
+  | Array (e, n) -> { t with desc = Array (deep_const e, n); alias = None }
+  | _ -> Ty.with_const t
+
+(* The interface of the kernel: its entry points, variables being deeply
+   const, and the setters of the variables written outside *)
+let interface_header names ~guard oc t =
+  let setters = written t in
+  let items = List.concat_map (fun e ->
+      let n = entry_node t e in
+      let v = n.n_var in
+      let spec = { (spec_of n.n_tu.program v) with inline = false; asm_label = None;
+                                                   alignas = None } in
+      let entry =
+        if is_variable n then
+          let ty = deep_const v.v_ty in
+          { it_tu = n.n_tu; it_types = [ty];
+            it_lines = fun () ->
+              Typing.Cprint.decl_lines 0
+                (D_var {var = v; storage = Extern; spec; ty; init = None}) }
+        else
+          { it_tu = n.n_tu; it_types = [v.v_ty];
+            it_lines = fun () -> Typing.Cprint.decl_lines 0 (extern_decl ~spec v) }
+      in
+      if List.mem e setters && settable n then
+        let var, _ = setter names n in
+        [entry; { it_tu = n.n_tu; it_types = [var.v_ty];
+                  it_lines = fun () -> Typing.Cprint.decl_lines 0 (extern_decl var) }]
+      else [entry])
+      t.entries in
+  header ~config:Typing.Cprint.default_config ~guard ~title:"Interface of the kernel"
+    oc t items
+
+(* Default primitives *)
+
+(* The symbol of a function, after its asm label *)
+let symbol_of p =
+  List.find_map (function
+      | D_var {var; spec = {asm_label = Some l; _}; _} when var == p.p_var -> Some l
+      | _ -> None) p.p_tu.program
+  |> function
+  | Some ls -> String.concat "" (List.map (fun l -> String.sub l 1 (String.length l - 2)) ls)
+  | None -> p.p_var.v_name
+
+(* A default implementation of the primitives, in C: each function calls
+   the original one and each accessor returns the address of the original
+   variable. Variadic and unprototyped functions cannot be forwarded in C:
+   they are thunks in assembly that jump to the original function. *)
+let defaults names ~header oc t =
+  let pr fmt = Printf.fprintf oc fmt in
+  pr "/* Default primitives, generated by commode: they call the original\n";
+  pr "   functions, and give the address of the original variables */\n\n";
+  pr "#include \"%s\"\n" header;
+  let prims = sorted_prims t in
+  (* original declarations *)
+  List.iter (fun tu ->
+      match List.filter (fun (_, p) -> p.p_tu == tu) prims with
+      | [] -> ()
+      | prims ->
+        Typing.Cprint.prepare tu.program;
+        pr "\n/* Original declarations (%s) */\n" (Filename.basename tu.path);
+        List.iter (fun (_, p) ->
+            let spec = { (spec_of tu.program p.p_var) with inline = false } in
+            List.iter (pr "%s\n") (Typing.Cprint.decl_lines 0 (extern_decl ~spec p.p_var)))
+          prims)
+    t.tus;
+  pr "\n/* Primitives */\n";
+  let thunks = ref [] in
+  List.iter (fun tu ->
+      let prims = List.filter (fun (_, p) -> p.p_tu == tu) prims in
+      if prims <> [] then Typing.Cprint.prepare tu.program;
+      List.iter (fun (name, p) ->
+          let v = p.p_var in
+          match v.v_ty.desc with
+          | Func f when f.proto && not f.variadic ->
+            let args = List.mapi (fun i _ -> Printf.sprintf "a%d" i) f.params in
+            let params = match f.params with
+              | [] -> "void"
+              | ps -> String.concat ", " (List.map2 (fun a p ->
+                  Typing.Cprint.ty_decl ~param:true ~name:a p.pty) args ps)
+            in
+            let spec = spec_of tu.program v in
+            let call = Printf.sprintf "%s(%s)" name (String.concat ", " args) in
+            pr "%s%s\n{\n  %s;\n}\n"
+              (if spec.noreturn then "_Noreturn " else "")
+              (Typing.Cprint.ty_decl ~name:(Printf.sprintf "%s%s(%s)" names.prefix name params)
+                 f.ret)
+              (if Ty.is_void f.ret then call else "return " ^ call)
+          | Func _ -> thunks := (names.prefix ^ name, symbol_of p) :: !thunks
+          | _ ->
+            pr "%s\n{\n  return &%s;\n}\n"
+              (Typing.Cprint.ty_decl ~name:(Printf.sprintf "%s%s(void)" names.prefix name)
+                 (Ty.ptr v.v_ty))
+              name)
+        prims)
+    t.tus;
+  if !thunks <> [] then begin
+    let thunks = List.rev !thunks in
+    let asm directive jump =
+      List.iter (fun (n, sym) ->
+          pr "__asm__(\".pushsection .text\\n.globl %s\\n.type %s, %s\\n%s:\\n  %s\\n.popsection\");\n"
+            n n directive n (jump sym))
+        thunks
+    in
+    pr "\n/* Variadic primitives: thunks that jump to the original functions */\n";
+    pr "#if defined(__x86_64__) && defined(__ELF__)\n";
+    asm "@function" (fun s -> "jmp " ^ s ^ "@PLT");
+    pr "#elif defined(__aarch64__) && defined(__ELF__)\n";
+    asm "%function" (fun s -> "b " ^ s);
+    pr "#else\n#error \"no thunks for the variadic primitives on this architecture\"\n#endif\n"
+  end
+
+(* Report *)
+
+let size_of t = try Some (Ty.size t) with Ty.Incomplete -> None
+
+let report names oc t =
+  let pr fmt = Printf.fprintf oc fmt in
+  let kernel = List.filter (fun tu -> tu.kernel) t.tus in
+  let functions, reached = Hashtbl.fold (fun s n (f, r) ->
+      if Ty.is_function n.n_var.v_ty then
+        f + 1, if Hashtbl.mem t.reachable s then r + 1 else r
+      else f, r) t.nodes (0, 0) in
+  let short l =
+    let l = List.rev l in
+    let n = List.length l in
+    String.concat ", " (List.filteri (fun i _ -> i < 4) l)
+    ^ (if n > 4 then Printf.sprintf ", ... (%d)" n else "")
+  in
+  pr "Kernel: %d translation units, %d functions, %d reachable from %d entry points\n"
+    (List.length kernel) functions reached (List.length t.entries);
+  pr "\nEntry points:\n";
+  List.iter (fun e ->
+      let n = entry_node t e in
+      let x = Hashtbl.find_opt t.exported e in
+      let users = match x with
+        | Some x -> "; used by " ^ short x.x_users
+        | None -> ""
+      in
+      let access = match x with
+        | Some {x_written = true; _} when is_variable n && settable n ->
+          Printf.sprintf ", written (setter %s%s)" names.setter_prefix e
+        | Some {x_written = true; _} when is_variable n -> ", written (no setter for an array)"
+        | Some {x_addr = true; _} when is_variable n -> ", address taken"
+        | _ -> ""
+      in
+      pr "  %s %s%s%s\n" (if is_variable n then "variable" else "function") e access users)
+    t.entries;
+  let prims = sorted_prims t in
+  let funs, data = List.partition (fun (_, p) -> is_function_prim p) prims in
+  let origin name = match Hashtbl.find_opt t.outside_defs name with
+    | Some tu -> "defined in " ^ tu.path
+    | None -> "external"
+  in
+  pr "\nPrimitive functions (%d):\n" (List.length funs);
+  List.iter (fun (name, p) ->
+      Typing.Cprint.prepare p.p_tu.program;
+      let f = match p.p_var.v_ty.desc with Func f -> f | _ -> assert false in
+      pr "  %s;\n      %s%s%s; used by %s\n"
+        (Typing.Cprint.ty_decl ~name p.p_var.v_ty) (origin name)
+        (if f.variadic || not f.proto then ", variadic" else "")
+        (if p.p_referenced then ", address taken" else "") (short p.p_users))
+    funs;
+  pr "\nPrimitive variables, through accessors (%d):\n" (List.length data);
+  List.iter (fun (name, p) ->
+      Typing.Cprint.prepare p.p_tu.program;
+      pr "  %s;\n      %s; accessed through %s%s(); used by %s\n"
+        (Typing.Cprint.ty_decl ~name p.p_var.v_ty) (origin name) names.prefix name
+        (short p.p_users))
+    data;
+  let cbs = callbacks t in
+  pr "\nKernel functions passed to primitives (%d):\n" (List.length cbs);
+  List.iter (fun (user, callee, fn) -> pr "  %s, passed to %s in %s\n" fn callee user) cbs;
+  let st = state t in
+  let total = List.fold_left (fun acc (_, n) ->
+      acc + Option.value (size_of n.n_var.v_ty) ~default:0) 0 st in
+  pr "\nKernel state: %d variables, %d bytes\n" (List.length st) total;
+  List.iter (fun (s, n) ->
+      pr "  %s%s: %s bytes (%s)\n" n.n_var.v_name
+        (match s with Int _ -> " [static]" | Ext _ -> "")
+        (match size_of n.n_var.v_ty with Some s -> string_of_int s | None -> "?")
+        (Filename.basename n.n_tu.path))
+    st

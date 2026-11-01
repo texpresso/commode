@@ -4,4 +4,4 @@ void bump(void);
 extern int counter;
 int verbosity = 1;
 void log_message(const char *fmt, ...) { (void)fmt; }
-int main(void) { bump(); return run("x") + counter; }
+int main(void) { counter = 10; bump(); return run("x") + counter; }
