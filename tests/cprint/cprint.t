@@ -16,7 +16,7 @@ controlling expression stays in the scope of its statement:
     RED = 0,
     GREEN = 1,
   };
-  struct __anon {
+  struct __anon_outer_named {
     char a;
     char b;
   };
@@ -26,7 +26,7 @@ controlling expression stays in the scope of its statement:
       int i;
       float f;
     };
-    struct __anon named;
+    struct __anon_outer_named named;
   };
   struct outer o = { .kind = 1, .i = 2, .named = { .a = 97, .b = 98 } };
   int get(struct outer *p)
@@ -37,7 +37,7 @@ controlling expression stays in the scope of its statement:
   {
     typedef int T;
     {
-      enum __anon_1 {
+      enum __anon {
         T = 1,
       };
       if (4UL)

@@ -1,5 +1,8 @@
 /* Restorable I/O: see kernel_io.h */
 
+/* for struct stat64 */
+#define _LARGEFILE64_SOURCE
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -449,6 +452,21 @@ int kernel_io_fstat(int fd, struct stat *st)
   st->st_size = n->size;
   st->st_mtime = n->mtime;
   st->st_nlink = 1;
+  return 0;
+}
+
+int kernel_io_fstat64(int fd, struct stat64 *st)
+{
+  kernel_trail_store(st, sizeof *st);
+  if (fd < FD_BASE) return fstat64(fd, st);
+  struct stat s;
+  int r = kernel_io_fstat(fd, &s);
+  if (r != 0) return r;
+  memset(st, 0, sizeof *st);
+  st->st_mode = s.st_mode;
+  st->st_size = s.st_size;
+  st->st_mtime = s.st_mtime;
+  st->st_nlink = s.st_nlink;
   return 0;
 }
 

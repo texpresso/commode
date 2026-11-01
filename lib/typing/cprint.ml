@@ -233,7 +233,8 @@ and expr ctx e =
 and expr_ e =
   match e.e with
   | Const_int v -> int_const e.ty v
-  | Const_float f ->
+  | Const_float (_, Some s) -> p_primary, s
+  | Const_float (f, None) ->
     let k = match e.ty.desc with Real k | Complex k -> k | _ -> Double in
     float_literal k f
   | Enum_const (name, _) -> p_primary, name
@@ -633,10 +634,31 @@ and scan_tag t =
     | _ -> ()
   end;
   match t.desc with
-  | Compound {c_layout = Some l; _} ->
+  | Compound ({c_layout = Some l; _} as outer) ->
+    (* an untagged type of a named member is named after the member, so
+       that the name is the same in all the units that define it *)
+    let outer_name = match outer.c_tag with
+      | Some tag -> Some tag
+      | None -> Option.map (fun n ->
+          let p = "__anon_" in
+          if String.starts_with ~prefix:p n
+          then String.sub n (String.length p) (String.length n - String.length p) else n)
+          (Hashtbl.find_opt anonymous outer.c_id) in
+    let rec element ty = match ty.desc with
+      | Array (t, _) | Vla (t, _) when ty.alias = None -> element t
+      | _ -> ty in
     List.iter (fun m -> match m.m_name, m.m_ty.desc with
         | None, Compound ({c_tag = None; _} as c) ->
           Hashtbl.replace anonymous_members c.c_id ()
+        | Some name, _ ->
+          let ty = element m.m_ty in
+          begin match outer_name, ty.alias, ty.desc with
+            | Some o, None, Compound {c_tag = None; c_id; _}
+            | Some o, None, Enum {e_tag = None; e_id = c_id; _} ->
+              if not (Hashtbl.mem anonymous c_id) then
+                ignore (anonymous_name ~hint:(o ^ "_" ^ name) c_id)
+            | _ -> ()
+          end
         | _ -> ())
       l.members
   | _ -> ()

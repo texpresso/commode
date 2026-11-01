@@ -617,6 +617,8 @@ jmp_buf *kernel_trail_enter(void)
 
 void kernel_trail_leave(void) { running = 0; }
 
+int kernel_trail_running(void) { return running; }
+
 void kernel_trail_poll(void)
 {
   if (running && atomic_exchange(&kernel_trail_stopping, 0)) {

@@ -161,7 +161,7 @@ and float (e : expr) : float =
   match e.ty.desc with
   | Real k ->
     round_float k (match e.e with
-        | Const_float f -> f
+        | Const_float (f, _) -> f
         | Cast {arg; _} ->
           if Ty.is_real_float arg.ty then float arg
           else if unsigned arg.ty then float_of_uint64 (int arg)

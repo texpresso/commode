@@ -134,7 +134,9 @@ and incdec =
 
 and expr_desc =
   | Const_int of int64
-  | Const_float of float
+  (* the value, and for a long double constant its spelling in the
+     source: the value is only a double *)
+  | Const_float of float * string option
   | Enum_const of string * int64
   (* code units, excluding the terminating zero *)
   | String of string_kind * int list

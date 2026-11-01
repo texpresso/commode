@@ -124,6 +124,7 @@ The registration of the state and the interruptible entry points:
   
   extern jmp_buf *kernel_trail_enter(void);
   extern void kernel_trail_leave(void);
+  extern int kernel_trail_running(void);
   
   void kernel_trail_register_kernel(void);
   
@@ -135,6 +136,10 @@ The registration of the state and the interruptible entry points:
   extern void kernel_body_push(int a0);
   void push(int a0)
   {
+    if (kernel_trail_running()) {
+      kernel_body_push(a0);
+      return;
+    }
     if (setjmp(*kernel_trail_enter()) != 0) {
       kernel_trail_leave();
       return;
@@ -146,6 +151,10 @@ The registration of the state and the interruptible entry points:
   extern void kernel_body_pop(void);
   void pop(void)
   {
+    if (kernel_trail_running()) {
+      kernel_body_pop();
+      return;
+    }
     if (setjmp(*kernel_trail_enter()) != 0) {
       kernel_trail_leave();
       return;
@@ -157,6 +166,10 @@ The registration of the state and the interruptible entry points:
   extern void kernel_body_mark(void);
   void mark(void)
   {
+    if (kernel_trail_running()) {
+      kernel_body_mark();
+      return;
+    }
     if (setjmp(*kernel_trail_enter()) != 0) {
       kernel_trail_leave();
       return;
@@ -168,6 +181,10 @@ The registration of the state and the interruptible entry points:
   extern void kernel_body_rename_to(const char *a0);
   void rename_to(const char *a0)
   {
+    if (kernel_trail_running()) {
+      kernel_body_rename_to(a0);
+      return;
+    }
     if (setjmp(*kernel_trail_enter()) != 0) {
       kernel_trail_leave();
       return;
@@ -179,6 +196,8 @@ The registration of the state and the interruptible entry points:
   extern int kernel_body_count(void);
   int count(void)
   {
+    if (kernel_trail_running())
+      return kernel_body_count();
     if (setjmp(*kernel_trail_enter()) != 0) {
       kernel_trail_leave();
       int z = {0};
@@ -192,6 +211,10 @@ The registration of the state and the interruptible entry points:
   extern void kernel_body_spin(void);
   void spin(void)
   {
+    if (kernel_trail_running()) {
+      kernel_body_spin();
+      return;
+    }
     if (setjmp(*kernel_trail_enter()) != 0) {
       kernel_trail_leave();
       return;
@@ -203,6 +226,10 @@ The registration of the state and the interruptible entry points:
   extern void kernel_body_blank(void);
   void blank(void)
   {
+    if (kernel_trail_running()) {
+      kernel_body_blank();
+      return;
+    }
     if (setjmp(*kernel_trail_enter()) != 0) {
       kernel_trail_leave();
       return;

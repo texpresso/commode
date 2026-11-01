@@ -64,6 +64,25 @@ let options = [
   " An opening parenthesis after an _Atomic type qualifier is not a syntax error.";
 ]
 
+(* The preprocessor flags in effect, as given so far: a tool elaborating
+   several units can take them for each unit where it appears on the
+   command line *)
+type flags = {
+  f_quote_dirs : string list;
+  f_include_dirs : string list;
+  f_system_dirs : string list;
+  f_defines : (string * string option) list;
+}
+
+let current_flags () =
+  { f_quote_dirs = !quote_dirs; f_include_dirs = !include_dirs;
+    f_system_dirs = !system_dirs; f_defines = !defines }
+
+(* Forget the -I, -iquote, -D and -U given so far, for the units that
+   follow; the system directories and the target stay *)
+let reset_flags () =
+  quote_dirs := []; include_dirs := []; defines := []
+
 let anonymous f =
   if !input <> None then raise (Arg.Bad "only one input file is supported");
   input := Some f
@@ -76,14 +95,16 @@ let rec elaborate () =
   | Some path -> elaborate_file path
   | None -> elaborate_file "<stdin>"
 
-and elaborate_file path =
+and elaborate_file ?flags ?contents path =
   let stdin_input = path = "<stdin>" in
+  let f = match flags with Some f -> f | None -> current_flags () in
   let options = { Pp.Expand.default_options with
-                  quote_dirs = List.rev !quote_dirs; include_dirs = List.rev !include_dirs;
-                  system_dirs = List.rev !system_dirs; defines = List.rev !defines;
+                  quote_dirs = List.rev f.f_quote_dirs; include_dirs = List.rev f.f_include_dirs;
+                  system_dirs = List.rev f.f_system_dirs; defines = List.rev f.f_defines;
                   target = !target } in
   let session = Pp.Expand.create options in
   if stdin_input then Pp.Expand.set_file session path (In_channel.input_all stdin);
+  Option.iter (Pp.Expand.set_file session path) contents;
   let pp = Pp.Expand.preprocess session path in
   if Frontend.report_diagnostics session pp then exit 1;
   let ast = Frontend.parse ~typedef_names:Typing.Elab.builtin_typedef_names

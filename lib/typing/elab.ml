@@ -610,7 +610,8 @@ let float_constant s =
     | 'l' | 'L' -> Ldouble, String.sub s 0 (len - 1)
     | _ -> Double, s
   in
-  mk (Ty.mk (Real kind)) (Const_float (Const.round_float kind (float_of_string body)))
+  mk (Ty.mk (Real kind)) (Const_float (Const.round_float kind (float_of_string body),
+                                       if kind = Ldouble then Some s else None))
 
 let encode_utf8 buf c =
   let add i = Buffer.add_char buf (Char.chr i) in

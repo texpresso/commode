@@ -1203,6 +1203,51 @@ let type_name : Target.int_kind -> string = function
   | Long -> "long" | Ulong -> "unsigned long"
   | Llong -> "long long" | Ullong -> "unsigned long long"
 
+(* The characteristics of the floating types, as GCC predefines them for
+   <float.h>: the prefix, then the values of the format *)
+let float_macros (t : Target.t) =
+  let binary32 = [
+    "MANT_DIG", "24"; "DIG", "6"; "MIN_EXP", "(-125)"; "MIN_10_EXP", "(-37)";
+    "MAX_EXP", "128"; "MAX_10_EXP", "38"; "DECIMAL_DIG", "9";
+    "MAX", "3.40282346638528859811704183484516925e+38"; "NORM_MAX", "3.40282346638528859811704183484516925e+38";
+    "MIN", "1.17549435082228750796873653722224568e-38";
+    "EPSILON", "1.19209289550781250000000000000000000e-7";
+    "DENORM_MIN", "1.40129846432481707092372958328991613e-45" ]
+  and binary64 = [
+    "MANT_DIG", "53"; "DIG", "15"; "MIN_EXP", "(-1021)"; "MIN_10_EXP", "(-307)";
+    "MAX_EXP", "1024"; "MAX_10_EXP", "308"; "DECIMAL_DIG", "17";
+    "MAX", "1.79769313486231570814527423731704357e+308"; "NORM_MAX", "1.79769313486231570814527423731704357e+308";
+    "MIN", "2.22507385850720138309023271733240406e-308";
+    "EPSILON", "2.22044604925031308084726333618164062e-16";
+    "DENORM_MIN", "4.94065645841246544176568792868221372e-324" ]
+  and x87 = [
+    "MANT_DIG", "64"; "DIG", "18"; "MIN_EXP", "(-16381)"; "MIN_10_EXP", "(-4931)";
+    "MAX_EXP", "16384"; "MAX_10_EXP", "4932"; "DECIMAL_DIG", "21";
+    "MAX", "1.18973149535723176502126385303097021e+4932"; "NORM_MAX", "1.18973149535723176502126385303097021e+4932";
+    "MIN", "3.36210314311209350626267781732175260e-4932";
+    "EPSILON", "1.08420217248550443400745280086994171e-19";
+    "DENORM_MIN", "3.64519953188247460252840593361941982e-4951" ]
+  and binary128 = [
+    "MANT_DIG", "113"; "DIG", "33"; "MIN_EXP", "(-16381)"; "MIN_10_EXP", "(-4931)";
+    "MAX_EXP", "16384"; "MAX_10_EXP", "4932"; "DECIMAL_DIG", "36";
+    "MAX", "1.18973149535723176508575932662800702e+4932"; "NORM_MAX", "1.18973149535723176508575932662800702e+4932";
+    "MIN", "3.36210314311209350626267781732175260e-4932";
+    "EPSILON", "1.92592994438723585305597794258492732e-34";
+    "DENORM_MIN", "6.47517511943802511092443895822764655e-4966" ] in
+  let long_double = match t.long_double_format with
+    | Ld_double -> binary64 | Ld_x87 -> x87 | Ld_binary128 -> binary128 in
+  (* the limits are constants of their type *)
+  let typed suffix l = List.map (fun (k, v) ->
+      k, if String.contains v '.' then v ^ suffix else v) l in
+  let common = [ "HAS_DENORM", "1"; "HAS_INFINITY", "1"; "HAS_QUIET_NAN", "1";
+                 "IS_IEC_60559", "1" ] in
+  let fmt prefix l = List.map (fun (k, v) -> Printf.sprintf "__%s_%s__" prefix k, v) (l @ common) in
+  fmt "FLT" (typed "F" binary32) @ fmt "DBL" binary64 @ fmt "LDBL" (typed "L" long_double)
+  @ [ "__FLT_RADIX__", "2";
+      "__FLT_EVAL_METHOD__", string_of_int t.flt_eval_method;
+      "__FLT_EVAL_METHOD_TS_18661_3__", string_of_int t.flt_eval_method;
+      "__DECIMAL_DIG__", List.assoc "DECIMAL_DIG" long_double ]
+
 let predefined (t : Target.t) =
   let size (k : Target.int_kind) = (Target.int_kind_scalar t k).size in
   let signed : Target.int_kind -> bool = function
@@ -1255,6 +1300,7 @@ let predefined (t : Target.t) =
     "__ORDER_LITTLE_ENDIAN__", "1234"; "__ORDER_BIG_ENDIAN__", "4321";
     "__ORDER_PDP_ENDIAN__", "3412"; "__BYTE_ORDER__", "__ORDER_LITTLE_ENDIAN__";
   ]
+  @ float_macros t
   @ (if t.char_signed then [] else ["__CHAR_UNSIGNED__", "1"])
   @ (if t.long.size = 8 && t.pointer.size = 8 then ["__LP64__", "1"; "_LP64", "1"] else [])
   @ (if t.long.size = 4 && t.pointer.size = 4 then ["__ILP32__", "1"; "_ILP32", "1"] else [])

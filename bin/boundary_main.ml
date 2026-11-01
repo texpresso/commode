@@ -3,6 +3,8 @@
 
 let usage_msg =
   "Usage: boundary [options] KERNEL.c... [-outside FILE.c...]\n\
+   Each unit is preprocessed with the -I, -iquote, -D and -U options that\n\
+   precede it, since the last -reset-flags.\n\
    Analyze the boundary of a kernel made of the given translation units:\n\
    report its entry points, primitives and state, and optionally write\n\
    the kernel with renamed primitives, the header of the primitives and\n\
@@ -10,8 +12,10 @@ let usage_msg =
    -trail, the kernel logs its mutations, to be backtracked.\n\
    Options available:"
 
+(* the units, with their preprocessor flags *)
 let kernel = ref []
 let outside = ref []
+let in_outside = ref false
 let entries = ref []
 let names = ref Boundary.default_names
 let report = ref None
@@ -27,8 +31,10 @@ let resume = ref None
 let io = ref false
 
 let opts = Arg.align ([
-    "-outside", Arg.Rest (fun f -> outside := f :: !outside),
-    "FILE... Translation units outside of the kernel, that use it (last option)";
+    "-outside", Arg.Set in_outside,
+    " The units that follow are outside of the kernel, and use it";
+    "-reset-flags", Arg.Unit Cli.reset_flags,
+    " Forget the -I, -iquote, -D and -U options given so far, for the units that follow";
     "-entry", Arg.String (fun e -> entries := e :: !entries),
     "NAME Entry point of the kernel (default: the symbols used outside)";
     "-prefix", Arg.String (fun p -> names := { !names with prefix = p }),
@@ -57,8 +63,8 @@ let opts = Arg.align ([
     "FILE Annotations of the primitives, for the trail";
   ] @ Cli.options)
 
-let elaborate path =
-  let program, ok = Cli.elaborate_file path in
+let elaborate ?flags ?contents path =
+  let program, ok = Cli.elaborate_file ?flags ?contents path in
   if not ok then (Printf.eprintf "%s: elaboration failed\n" path; exit 1);
   program
 
@@ -70,17 +76,21 @@ let guard f =
        (Filename.basename f))
 
 let () =
-  Arg.parse opts (fun f -> kernel := f :: !kernel) usage_msg;
+  Arg.parse opts (fun f ->
+      let u = f, Cli.current_flags () in
+      if !in_outside then outside := u :: !outside else kernel := u :: !kernel) usage_msg;
   if !kernel = [] then (Arg.usage opts usage_msg; exit 2);
   if !defaults <> None && !header = None then
     (prerr_endline "boundary: -defaults needs -header"; exit 2);
   if !trail <> None && !interface = None then
     (prerr_endline "boundary: -trail needs -interface"; exit 2);
-  let unit ~kernel path =
-    let program = elaborate path in
+  let names_by_path = Boundary.unit_names (List.map fst (!kernel @ !outside)) in
+  let unit ~kernel (path, flags) =
+    let name = List.assoc path names_by_path in
+    let program = elaborate ~flags path in
     let program =
       if kernel && !trail <> None then Trail.Log.prepare ~io:!io program else program in
-    { Boundary.path; program; kernel } in
+    { Boundary.path; name; program; kernel } in
   let tus = List.rev_map (unit ~kernel:true) !kernel
             @ List.rev_map (unit ~kernel:false) !outside in
   if !io && !trail = None then
@@ -136,7 +146,17 @@ let () =
       let header = Filename.basename (Option.get !header) in
       with_out f (fun oc -> Boundary.defaults names ~header oc t)) !defaults;
   Option.iter (fun f ->
-      let includes = List.rev_map (fun h -> h, elaborate h) !interface_includes in
+      let includes = List.rev_map (fun h ->
+          Printf.sprintf "\"%s\"" (Filename.basename h), elaborate h) !interface_includes in
+      (* the entry points of the trail need jmp_buf, which the types of the
+         kernel may already need, when its units include setjmp.h *)
+      let jmp_buf (tu : Boundary.tu) = List.exists (function
+          | Typing.Types.D_typedef {name = "jmp_buf"; _} -> true
+          | _ -> false) tu.program in
+      let includes =
+        if !trail = None || not (List.exists jmp_buf t.tus) then includes
+        else ("<setjmp.h>", elaborate ~contents:"#include <setjmp.h>\n" "<setjmp>")
+             :: includes in
       with_out f (fun oc ->
           Boundary.interface_header ~includes names ~guard:(guard f) oc t)) !interface;
   Option.iter (fun f ->
@@ -146,7 +166,7 @@ let () =
       if not (Sys.file_exists dir) then Sys.mkdir dir 0o755;
       List.iter (fun (tu : Boundary.tu) ->
           if tu.kernel then
-            with_out (Filename.concat dir (Filename.basename tu.path))
+            with_out (Filename.concat dir (tu.name ^ ".c"))
               (fun oc ->
                  let transform = Option.map (fun _ ->
                      Trail.Log.transform ?annotations ~polls:!polls t) !trail in

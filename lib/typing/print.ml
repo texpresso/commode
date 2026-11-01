@@ -213,7 +213,8 @@ and expr_ e =
     p_primary, int_literal e.ty v
   | Const_int v ->
     (if v < 0L then p_unary else p_primary), int_literal e.ty v
-  | Const_float f ->
+  | Const_float (_, Some s) -> p_primary, s
+  | Const_float (f, None) ->
     let k = match e.ty.desc with Real k -> k | _ -> Double in
     (if f < 0.0 then p_unary else p_primary), float_literal k f
   | Enum_const (name, _) -> p_primary, name

@@ -27,6 +27,12 @@ type va_list =
   | Va_aarch64                  (* struct __va_list, AAPCS64 *)
   | Va_arm                      (* struct __va_list { void *__ap; }, AAPCS *)
 
+(* The format of long double *)
+type long_double_format =
+  | Ld_double                   (* IEEE binary64, as double *)
+  | Ld_x87                      (* x87 80-bit extended precision *)
+  | Ld_binary128                (* IEEE binary128 *)
+
 type bitfield_layout =
   (* The GCC / Itanium rules: a bit-field is placed at the next bit,
      unless it would not fit in a storage unit of its type starting at an
@@ -50,6 +56,10 @@ type t = {
   float: scalar;
   double: scalar;
   long_double: scalar;
+  long_double_format: long_double_format;
+  (* FLT_EVAL_METHOD: 0, or 2 when the operations are evaluated in long
+     double (x87) *)
+  flt_eval_method: int;
   size_t: int_kind;
   ptrdiff_t: int_kind;
   wchar_t: int_kind;
@@ -76,6 +86,7 @@ let x86_64_linux = {
   short = s 2 2; int = s 4 4; long = s 8 8; long_long = s 8 8;
   pointer = s 8 8;
   float = s 4 4; double = s 8 8; long_double = s 16 16;
+  long_double_format = Ld_x87; flt_eval_method = 0;
   size_t = Ulong; ptrdiff_t = Long; wchar_t = Int;
   char16_t = Ushort; char32_t = Uint;
   va_list = Va_x86_64;
@@ -90,6 +101,7 @@ let i386_linux = {
   long = s 4 4; long_long = s 8 4;
   pointer = s 4 4;
   double = s 8 4; long_double = s 12 4;
+  flt_eval_method = 2;
   size_t = Uint; ptrdiff_t = Int;
   va_list = Va_char_ptr;
   macros = ["__i386__", "1"; "__i386", "1"; "i386", "1"] @ linux;
@@ -100,6 +112,7 @@ let aarch64_linux = {
   name = "aarch64-linux";
   description = "AArch64 AAPCS64 (LP64)";
   char_signed = false;
+  long_double_format = Ld_binary128;
   wchar_t = Uint;
   va_list = Va_aarch64;
   bitfields = Bitfields_itanium { unnamed_bitfields_align = true };
@@ -111,7 +124,7 @@ let arm_linux = {
   name = "arm-linux";
   description = "32-bit ARM EABI (ILP32)";
   long = s 4 4; pointer = s 4 4;
-  long_double = s 8 8;
+  long_double = s 8 8; long_double_format = Ld_double;
   size_t = Uint; ptrdiff_t = Int;
   va_list = Va_arm;
   macros = ["__arm__", "1"; "__ARM_EABI__", "1"; "__ARM_PCS_VFP", "1"] @ linux;
@@ -122,6 +135,7 @@ let riscv64_linux = {
   name = "riscv64-linux";
   description = "RISC-V LP64D";
   char_signed = false;
+  long_double_format = Ld_binary128;
   va_list = Va_void_ptr;
   macros = ["__riscv", "1"; "__riscv_xlen", "64"] @ linux;
 }
@@ -131,7 +145,7 @@ let x86_64_windows = {
   name = "x86_64-windows";
   description = "x86-64 Windows, MSVC ABI (LLP64)";
   long = s 4 4;
-  long_double = s 8 8;
+  long_double = s 8 8; long_double_format = Ld_double;
   size_t = Ullong; ptrdiff_t = Llong; wchar_t = Ushort;
   va_list = Va_char_ptr;
   bitfields = Bitfields_ms;
