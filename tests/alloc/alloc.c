@@ -31,9 +31,9 @@ static void run(char **out)
 
 int main(void)
 {
-  char *before = kernel_trail_malloc(40);   /* the C library */
+  char *before = kernel_trail_malloc(40);   /* before any checkpoint */
   kernel_checkpoint_t c0 = kernel_trail_checkpoint();
-  kept = kernel_trail_malloc(48);           /* the arena */
+  kept = kernel_trail_malloc(48);
   strcpy(kernel_trail_store(kept, 5), "kept");
   kernel_checkpoint_t c = kernel_trail_checkpoint();
   unsigned long long h = kernel_trail_hash();

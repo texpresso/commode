@@ -780,9 +780,17 @@ let preamble () =
     Printf.sprintf "extern void *kernel_trail_store(void *, %s);" size;
     Printf.sprintf "extern void *kernel_trail_store_in(void *, %s, void *, %s, unsigned int *);"
       size size;
+    "extern char *kernel_trail_arena;";
+    "extern unsigned int *kernel_trail_shadow;";
     Printf.sprintf "static inline void *kernel_trail_log(void *p, %s n)" size;
     "{";
-    "  return kernel_trail_live_epoch ? kernel_trail_store(p, n) : p;";
+    "  if (kernel_trail_live_epoch == 0) return p;";
+    "  /* a word of the arena, stamped in its shadow */";
+    Printf.sprintf "  %s d = (%s)p - (%s)kernel_trail_arena;" size size size;
+    Printf.sprintf "  if (d < (%s)1 << 38 && ((d + n - 1) >> 3) == d >> 3" size;
+    "      && kernel_trail_shadow[d >> 3] == kernel_trail_live_epoch)";
+    "    return p;";
+    "  return kernel_trail_store(p, n);";
     "}";
     Printf.sprintf
       "static inline void *kernel_trail_log_in(void *p, %s n, void *var, %s size, unsigned int *stamps)"
