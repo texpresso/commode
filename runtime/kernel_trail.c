@@ -63,6 +63,13 @@ struct region {
   /* the number of regions added before it, restored by the backtracks:
      the same in replays, unlike addresses */
   uint64_t serial;
+  /* stamps of its elements, for the stores through an array variable:
+     the element size, and the stamps, which are the stamps of the words
+     for elements of 8 bytes */
+  size_t elt;
+  uint32_t *elt_stamps;
+  /* a transient variable: neither logged nor hashed */
+  int transient;
 };
 
 /* regions, by id; region_count is the number of ids used */
@@ -159,7 +166,7 @@ static size_t add_region(void *p, size_t n, int heap, size_t born)
     }
     id = region_count++;
   }
-  regions[id] = (struct region){ a, a + n, NULL, born, heap, 1, 1, 0, serials++ };
+  regions[id] = (struct region){ a, a + n, NULL, born, heap, 1, 1, 0, serials++, 0, NULL };
   for (uintptr_t page = a >> PAGE_BITS; page <= (a + n - 1) >> PAGE_BITS; page++) {
     struct page *pg = page_slot(page, 1);
     if (pg->n == pg->cap) {
@@ -169,6 +176,21 @@ static size_t add_region(void *p, size_t n, int heap, size_t born)
     pg->ids[pg->n++] = (uint32_t)id;
   }
   return id;
+}
+
+/* The caches of the array variables, cleared when their region is
+   removed */
+static struct kernel_trail_array **arrays;
+static size_t array_count;
+
+static void invalidate_arrays(uintptr_t start)
+{
+  for (size_t k = 0; k < array_count; k++)
+    if ((uintptr_t)arrays[k]->start == start) {
+      arrays[k]->start = arrays[k]->end = NULL;
+      arrays[k]->stamps = NULL;
+      arrays[k]->fresh = 0;
+    }
 }
 
 static void remove_region(size_t id)
@@ -182,6 +204,10 @@ static void remove_region(size_t id)
         break;
       }
   }
+  invalidate_arrays(r->start);
+  if (r->elt_stamps != r->stamps) free(r->elt_stamps);
+  r->elt_stamps = NULL;
+  r->elt = 0;
   if (r->own_stamps) free(r->stamps);
   r->stamps = NULL;
   r->live = 0;
@@ -207,7 +233,8 @@ static size_t block(void *p)
 /* Trail */
 
 /* GIVEN: an allocation whose block left the kernel */
-enum kind { WORD, ALLOC, FREE, GIVEN };
+/* DEFER: a call to a primitive, made when no checkpoint is live */
+enum kind { WORD, ALLOC, FREE, GIVEN, DEFER };
 
 struct entry {
   void *addr;
@@ -226,6 +253,8 @@ static uint64_t *marks_serials;
 /* the passes left before the kernel yields, at each checkpoint */
 static long *marks_countdown;
 extern long kernel_trail_countdown;
+/* the copies of the snapshot variables, at each checkpoint */
+static void **marks_snapshot;
 /* the states of the outside, at each checkpoint */
 static void **marks_outside;
 static const struct kernel_trail_outside *outside;
@@ -256,6 +285,10 @@ static void push(enum kind kind, void *addr, uint32_t len)
   if (kind == WORD) memcpy(&e->old, addr, len);
 }
 
+/* The deferred calls, by index in DEFER entries */
+static struct deferred { kernel_trail_thunk f; unsigned long a[4]; } *deferreds;
+static size_t deferred_count, deferred_cap;
+
 /* Log the words of [p, p + n) in region [r], of words stamped by [stamps] */
 static void log_words(uintptr_t a, size_t n, uintptr_t start, uintptr_t end, uint32_t *stamps)
 {
@@ -277,6 +310,15 @@ static void log_words(uintptr_t a, size_t n, uintptr_t start, uintptr_t end, uin
   }
 }
 
+static uint32_t *word_stamps(struct region *r)
+{
+  if (!r->stamps) {
+    r->stamps = calloc(((r->end - 1) >> 3) - (r->start >> 3) + 1, sizeof *r->stamps);
+    if (!r->stamps) fail("out of memory");
+  }
+  return r->stamps;
+}
+
 void *kernel_trail_store(void *p, size_t n)
 {
   if (depth == 0 || n == 0) return p;
@@ -284,11 +326,44 @@ void *kernel_trail_store(void *p, size_t n)
   if (i == SIZE_MAX) return p;
   struct region *r = &regions[i];
   if (r->born != SIZE_MAX && r->born >= marks[depth - 1]) return p;
-  if (!r->stamps) {
-    r->stamps = calloc(((r->end - 1) >> 3) - (r->start >> 3) + 1, sizeof *r->stamps);
-    if (!r->stamps) fail("out of memory");
+  log_words((uintptr_t)p, n, r->start, r->end, word_stamps(r));
+  return p;
+}
+
+void *kernel_trail_store_elt(void *p, size_t n, void *cache, size_t elt)
+{
+  if (depth == 0 || n == 0) return p;
+  struct kernel_trail_array *a = cache;
+  size_t i = find((uintptr_t)p);
+  if (i == SIZE_MAX) return p;
+  struct region *r = &regions[i];
+  if (r->elt == 0) {
+    r->elt = elt;
+    r->elt_stamps = elt == 8 && r->start % 8 == 0 ? word_stamps(r)
+      : calloc((r->end - r->start + elt - 1) / elt, sizeof *r->elt_stamps);
+    if (!r->elt_stamps) fail("out of memory");
+  } else if (r->elt != elt)
+    /* the block is also used as an array of another type */
+    return kernel_trail_store(p, n);
+  if (!a->registered) {
+    a->registered = 1;
+    arrays = xrealloc(arrays, (array_count + 1) * sizeof *arrays);
+    arrays[array_count++] = a;
   }
-  log_words((uintptr_t)p, n, r->start, r->end, r->stamps);
+  a->start = (char *)r->start;
+  a->end = (char *)r->end;
+  a->stamps = r->elt_stamps;
+  int fresh = r->born != SIZE_MAX && r->born >= marks[depth - 1];
+  a->fresh = fresh ? epoch : 0;
+  if (fresh) return p;
+  uintptr_t c = (uintptr_t)p;
+  uint32_t *stamps = word_stamps(r);
+  for (size_t k = (c - r->start) / elt; k <= (c + n - 1 - r->start) / elt; k++)
+    if (r->elt_stamps[k] != epoch) {
+      /* the whole element, with the words already logged skipped */
+      log_words(r->start + k * elt, elt, r->start, r->end, stamps);
+      r->elt_stamps[k] = epoch;
+    }
   return p;
 }
 
@@ -312,6 +387,45 @@ void kernel_trail_region_stamped(void *p, size_t n, unsigned *stamps)
   regions[id].own_stamps = 0;
 }
 
+/* The snapshot variables, copied at each checkpoint */
+static struct { void *p; size_t n; } *snapshots;
+static size_t snapshot_count, snapshot_size;
+
+void kernel_trail_region_snapshot(void *p, size_t n)
+{
+  add_region(p, n, 0, SIZE_MAX);
+  snapshots = xrealloc(snapshots, (snapshot_count + 1) * sizeof *snapshots);
+  snapshots[snapshot_count].p = p;
+  snapshots[snapshot_count++].n = n;
+  snapshot_size += n;
+}
+
+/* A transient variable, whose value is dead between the kernel calls:
+   neither logged nor restored nor hashed, but still the target of
+   pointers */
+void kernel_trail_region_transient(void *p, size_t n)
+{
+  regions[add_region(p, n, 0, SIZE_MAX)].transient = 1;
+}
+
+static void *take_snapshot(void)
+{
+  char *b = xrealloc(NULL, snapshot_size), *q = b;
+  for (size_t k = 0; k < snapshot_count; k++) {
+    memcpy(q, snapshots[k].p, snapshots[k].n);
+    q += snapshots[k].n;
+  }
+  return b;
+}
+
+static void restore_snapshot(const char *b)
+{
+  for (size_t k = 0; k < snapshot_count; k++) {
+    memcpy(snapshots[k].p, b, snapshots[k].n);
+    b += snapshots[k].n;
+  }
+}
+
 void kernel_trail_region(void *p, size_t n)
 {
   add_region(p, n, 0, SIZE_MAX);
@@ -327,11 +441,14 @@ void kernel_trail_attach(const struct kernel_trail_outside *o)
   outside = o;
 }
 
-/* Release the states of the outside at checkpoints [c] and after */
+/* Release the snapshots and the states of the outside at checkpoints [c]
+   and after */
 static void release_outside(size_t c)
 {
-  if (outside)
-    for (size_t k = depth; k > c; k--) outside->release(marks_outside[k - 1]);
+  for (size_t k = depth; k > c; k--) {
+    free(marks_snapshot[k - 1]);
+    if (outside) outside->release(marks_outside[k - 1]);
+  }
 }
 
 kernel_checkpoint_t kernel_trail_checkpoint(void)
@@ -348,7 +465,9 @@ kernel_checkpoint_t kernel_trail_checkpoint(void)
     marks_outside = xrealloc(marks_outside, marks_cap * sizeof *marks_outside);
     marks_countdown = xrealloc(marks_countdown, marks_cap * sizeof *marks_countdown);
     marks_serials = xrealloc(marks_serials, marks_cap * sizeof *marks_serials);
+    marks_snapshot = xrealloc(marks_snapshot, marks_cap * sizeof *marks_snapshot);
   }
+  marks_snapshot[depth] = take_snapshot();
   marks_serials[depth] = serials;
   marks_countdown[depth] = kernel_trail_countdown;
   marks_suspended[depth] = kernel_trail_suspended;
@@ -381,6 +500,10 @@ void kernel_trail_backtrack(kernel_checkpoint_t c)
         if (i != SIZE_MAX) regions[i].freed = 0;
         break;
       }
+      case DEFER:
+        /* cancelled */
+        deferred_count = e->old;
+        break;
       case GIVEN:
         break;
     }
@@ -390,6 +513,7 @@ void kernel_trail_backtrack(kernel_checkpoint_t c)
   kernel_trail_suspended = marks_suspended[c];
   kernel_trail_countdown = marks_countdown[c];
   serials = marks_serials[c];
+  restore_snapshot(marks_snapshot[c]);
   if (outside) outside->restore(marks_outside[c]);
   next_epoch();
 }
@@ -407,8 +531,12 @@ void kernel_trail_release(kernel_checkpoint_t c)
       size_t i = block(trail[k].addr);
       if (i != SIZE_MAX) remove_region(i);
       free(trail[k].addr);
+    } else if (trail[k].kind == DEFER) {
+      struct deferred *d = &deferreds[trail[k].old];
+      d->f(d->a[0], d->a[1], d->a[2], d->a[3]);
     }
   length = 0;
+  deferred_count = 0;
   for (size_t i = 0; i < region_count; i++)
     if (regions[i].live) regions[i].born = SIZE_MAX;
 }
@@ -490,8 +618,15 @@ static size_t read_mappings(struct mapping **out)
   size_t n = 0, cap = 0;
   unsigned long start, end;
   char line[512];
+  int heap = 0;
   while (fgets(line, sizeof line, f))
     if (sscanf(line, "%lx-%lx", &start, &end) == 2) {
+      /* the heap of brk grows and shrinks with the history of the
+         allocations, which a backtrack does not undo: the gap above it
+         counts as mapped, so that a dangling pointer there is taken as
+         foreign whatever that history */
+      if (heap) m[n - 1].end = start;
+      heap = strstr(line, "[heap]") != NULL;
       if (n == cap) m = xrealloc(m, (cap = 2 * cap + 64) * sizeof *m);
       m[n++] = (struct mapping){ start, end };
     }
@@ -529,7 +664,7 @@ unsigned long long kernel_trail_hash(void)
       /* the freed blocks are still the targets of dangling pointers */
       if (regions[i].start < lo) lo = regions[i].start;
       if (regions[i].end > hi) hi = regions[i].end;
-      if (!regions[i].freed) ids[n++] = i;
+      if (!regions[i].freed && !regions[i].transient) ids[n++] = i;
     }
   qsort(ids, n, sizeof *ids, by_serial);
   struct mapping *maps = NULL;
@@ -622,6 +757,22 @@ void *kernel_trail_realloc(void *p, size_t n)
     kernel_trail_free(p);
   }
   return q;
+}
+
+void kernel_trail_defer(kernel_trail_thunk f, unsigned long a0, unsigned long a1,
+                        unsigned long a2, unsigned long a3)
+{
+  if (depth == 0) {
+    f(a0, a1, a2, a3);
+    return;
+  }
+  if (deferred_count == deferred_cap) {
+    deferred_cap = deferred_cap ? 2 * deferred_cap : 64;
+    deferreds = xrealloc(deferreds, deferred_cap * sizeof *deferreds);
+  }
+  deferreds[deferred_count] = (struct deferred){ f, { a0, a1, a2, a3 } };
+  push(DEFER, NULL, 0);
+  trail[length - 1].old = deferred_count++;
 }
 
 void *kernel_trail_give(void *p)

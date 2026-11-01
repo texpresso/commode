@@ -1,0 +1,58 @@
+cells, words and pairs are array variables: a store into one of their
+elements logs the whole element, once per checkpoint, and checks inline
+the stamp of the element. ncells is a snapshot variable: it is copied at
+each checkpoint, and its stores are not instrumented. last is transient:
+its stores are not instrumented either, and it is neither restored nor
+hashed. The calls of release
+are deferred while a checkpoint is live.
+
+  $ boundary -cc-system-dirs gcc -entry init -entry set -entry set_cell -entry grow -entry drop -entry sum -entry cells -entry last -report report.txt -header prims.h -defaults prims.c -interface kernel.h -trail entries.c -annotations array.annot -out-dir out kernel.c
+  $ sed -n '/^void kernel_body_set(/,/^}/p' out/kernel.c
+  void kernel_body_set(int i, int v)
+  {
+    last = i;
+    *(int *)kernel_trail_log_elt((void *)&cells[last], 4UL, (void *)kernel_trail_array__cells, 4UL) = v;
+    *(int *)kernel_trail_log_elt((void *)&words[i].hh.rh, 4UL, (void *)kernel_trail_array__words, 8UL) = v;
+    *(int *)kernel_trail_log_elt((void *)&words[i].hh.lh, 4UL, (void *)kernel_trail_array__words, 8UL) += 1;
+    *(long *)kernel_trail_log_elt((void *)&pairs[i].b, 8UL, (void *)kernel_trail_array__pairs, 16UL) = v;
+    (*(long *)kernel_trail_log_elt((void *)&pairs[i].a, 8UL, (void *)kernel_trail_array__pairs, 16UL))++;
+  }
+  $ grep -n 'ncells \*= 2\|last = i\|region_snapshot(\|region_transient(' out/kernel.c
+  44:extern void kernel_trail_region_snapshot(void *, unsigned long);
+  45:extern void kernel_trail_region_transient(void *, unsigned long);
+  457:  last = i;
+  470:  ncells *= 2;
+  497:  kernel_trail_region_snapshot((void *)&ncells, 4UL);
+  498:  kernel_trail_region_transient((void *)&last, 4UL);
+  $ sed -n '/^void kernel_body_drop(/,/^}/p; /^static void kernel_trail_thunk__release(.*a0/,/^}/p' out/kernel.c
+  void kernel_body_drop(int id)
+  {
+    kernel_trail_defer(kernel_trail_thunk__release, (unsigned long)id, (unsigned long)"object", 0UL, 0UL);
+  }
+  static void kernel_trail_thunk__release(unsigned long a0, unsigned long a1, unsigned long a2, unsigned long a3)
+  {
+    prim_release((int)a0, (const char *)a1);
+  }
+
+Before the checkpoint c1, the blocks are new: only the allocations and
+the variables are logged. After it, set(2) twice and set(3) log each
+element they touch once, by words of 8 bytes: the cells 2 and 3 share a
+word, the words take one each, the pairs two. grow moves the cells, so
+their cache is refreshed; backtracking restores the state. drop(0) runs
+release at once, no checkpoint being live; drop(1) is cancelled by the
+backtrack to c1, drop(2) by the one to c0; drop(3) runs when c0 is
+released.
+
+  $ R=../../runtime
+  $ for f in out/kernel.c entries.c prims.c $R/kernel_trail.c driver.c; do gcc -std=gnu11 -Wall -Werror -fno-stack-protector -I $R -I . -c $f -o $(basename $f .c).o || exit 1; done
+  $ gcc kernel.o entries.o prims.o kernel_trail.o driver.o -o run && ./run
+  released object 0
+  fresh blocks: sum 32, 6 entries
+  after stores: sum 191, 13 entries
+  after grow: sum 198
+  backtracked: sum 32 (was 32), same state 1, last 3
+  dropped 1
+  again: sum 159
+  at the start: cells NULL
+  releasing
+  released object 3

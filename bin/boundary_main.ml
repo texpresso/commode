@@ -113,7 +113,12 @@ let () =
     !polls;
   let names = !names in
   let annotations = Option.map Trail.Log.parse_annotations !annotations in
-  Option.iter (fun a -> ignore (Trail.Log.resolve t a)) annotations;
+  Option.iter (fun a ->
+      ignore (Trail.Log.resolve t a);
+      ignore (Trail.Log.resolve_arrays t a);
+      ignore (Trail.Log.resolve_snapshots t a);
+      ignore (Trail.Log.resolve_transients t a);
+      ignore (Trail.Log.resolve_deferred t a)) annotations;
   Boundary.check_names names t;
   begin match !report with
     | None -> Boundary.report names stdout t

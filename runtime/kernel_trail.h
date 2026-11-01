@@ -75,11 +75,33 @@ void *kernel_trail_store_string(void *p);
 void *kernel_trail_store_in(void *p, size_t n, void *var, size_t size, unsigned *stamps);
 void kernel_trail_region(void *p, size_t n);
 void kernel_trail_region_stamped(void *p, size_t n, unsigned *stamps);
+/* A variable copied at each checkpoint, whose stores are not logged */
+void kernel_trail_region_snapshot(void *p, size_t n);
+/* A variable whose value is dead between the kernel calls: its stores are
+   not logged, and it is neither restored nor hashed */
+void kernel_trail_region_transient(void *p, size_t n);
 /* The epoch of the stamps while a checkpoint is live, 0 otherwise */
 extern unsigned int kernel_trail_live_epoch;
 /* Set when a stop is requested: the kernel then calls kernel_trail_poll */
 extern _Atomic int kernel_trail_stopping;
 void kernel_trail_poll(void);
+/* The cache of an array variable (annotation [array VAR]): the block it
+   points to, the stamps of its elements, and the epoch in which the
+   block is new, not logged; refreshed by kernel_trail_store_elt */
+struct kernel_trail_array {
+  char *start, *end;
+  unsigned int *stamps;
+  unsigned int fresh;
+  int registered;
+};
+/* Log the elements of size [elt] that the [n] bytes at [p] overlap */
+void *kernel_trail_store_elt(void *p, size_t n, void *cache, size_t elt);
+/* A call to a primitive that cannot be undone (annotation [deferred
+   PRIM]), through a thunk taking its arguments: made now if no checkpoint
+   is live, otherwise when none is anymore, unless a backtrack cancels it */
+typedef void (*kernel_trail_thunk)(unsigned long, unsigned long, unsigned long, unsigned long);
+void kernel_trail_defer(kernel_trail_thunk f, unsigned long a0, unsigned long a1,
+                        unsigned long a2, unsigned long a3);
 /* The block [p] leaves the kernel, given to a primitive */
 void *kernel_trail_give(void *p);
 

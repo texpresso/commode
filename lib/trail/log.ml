@@ -35,6 +35,22 @@
      parameter (whose argument must have no side effects), or [string]:
      the length of the string PARAM points to, with its terminating zero;
    - [reads PRIM PARAM...]: PRIM does not write through these parameters.
+   - [snapshot VAR...]: VAR, a variable of the kernel, is copied at each
+     checkpoint instead of logging its stores; [snapshot-up-to BYTES]:
+     the variables of at most BYTES bytes are too;
+   - [transient VAR...]: the value of VAR, a variable of the kernel, is
+     dead between the kernel calls (always set before it is read): its
+     stores are not logged, and it is neither restored nor hashed;
+   - [deferred PRIM...]: the calls of PRIM, statements, cannot be undone
+     (they free or close objects of the outside): while a checkpoint is
+     live, they are made when none is anymore, unless a backtrack cancels
+     them; PRIM takes at most 4 integer or pointer arguments;
+   - [array VAR...]: VAR is a pointer of the kernel state, to an array
+     whose elements are stored into as [VAR[i]] (or members of it): such a
+     store logs the whole element, once per checkpoint, and checks inline
+     the stamp of the element, kept by the runtime in a side array of the
+     block, and a cache of the block in which VAR points, instead of
+     looking the block up.
    By default, the pointee of a pointer parameter is logged, if it is
    complete and not a buffer (char or void). *)
 
@@ -119,13 +135,28 @@ type action =
   | Write of size
   | Read
 
-(* primitive, parameter, and what the primitive does with it *)
-type annotations = (string * string * action) list
+type annotations = {
+  (* primitive, parameter, and what the primitive does with it *)
+  prims : (string * string * action) list;
+  (* the variables pointing to arrays whose elements are logged whole *)
+  arrays : string list;
+  (* the variables copied at each checkpoint, by name, and those of at
+     most this size *)
+  snapshots : string list;
+  snapshot_up_to : int;
+  (* the variables whose value is dead between the kernel calls *)
+  transients : string list;
+  (* the primitives whose calls are deferred while a checkpoint is live *)
+  deferred : string list;
+}
 
-let no_annotations = []
+let no_annotations =
+  { prims = []; arrays = []; snapshots = []; snapshot_up_to = 0; transients = [];
+    deferred = [] }
 
 let parse_annotations path =
-  let l = ref [] in
+  let l = ref [] and arrays = ref [] and snapshots = ref [] and up_to = ref 0
+  and deferred = ref [] and transients = ref [] in
   let add prim action params = List.iter (fun p -> l := (prim, p, action) :: !l) params in
   In_channel.with_open_text path In_channel.input_lines
   |> List.iteri (fun i line ->
@@ -136,6 +167,11 @@ let parse_annotations path =
       | [] -> ()
       | "gives" :: prim :: (_ :: _ as params) -> add prim Give params
       | "reads" :: prim :: (_ :: _ as params) -> add prim Read params
+      | "array" :: (_ :: _ as vars) -> arrays := List.rev_append vars !arrays
+      | "snapshot" :: (_ :: _ as vars) -> snapshots := List.rev_append vars !snapshots
+      | ["snapshot-up-to"; n] when int_of_string_opt n <> None -> up_to := int_of_string n
+      | "transient" :: (_ :: _ as vars) -> transients := List.rev_append vars !transients
+      | "deferred" :: (_ :: _ as prims) -> deferred := List.rev_append prims !deferred
       | ["writes"; prim; param; size] ->
         let size = match int_of_string_opt size with
           | Some n -> Bytes n
@@ -143,7 +179,9 @@ let parse_annotations path =
           | None -> Param size in
         add prim (Write size) [param]
       | _ -> failwith (Printf.sprintf "%s:%d: invalid annotation" path (i + 1)));
-  List.rev !l
+  { prims = List.rev !l; arrays = List.rev !arrays; snapshots = List.rev !snapshots;
+    snapshot_up_to = !up_to; transients = List.rev !transients;
+    deferred = List.rev !deferred }
 
 type resolved_size = R_bytes of int | R_arg of int | R_string
 
@@ -175,8 +213,60 @@ let resolve (t : Boundary.t) (a : annotations) =
       let l = Option.value (Hashtbl.find_opt by_prim prim) ~default:[] in
       if List.mem_assoc i l then fail "annotated twice";
       Hashtbl.replace by_prim prim ((i, r) :: l))
-    a;
+    a.prims;
   by_prim
+
+(* The variable of the kernel state named by an annotation *)
+let state_var (t : Boundary.t) ~directive =
+  let by_name = Hashtbl.create 97 in
+  List.iter (fun (s, (n : Boundary.node)) -> Hashtbl.add by_name n.n_var.v_name (s, n.n_var))
+    (Boundary.state t);
+  fun name ->
+    let fail fmt = Printf.ksprintf failwith ("annotation %s %s: " ^^ fmt) directive name in
+    match Hashtbl.find_all by_name name with
+    | [] -> fail "not a variable of the kernel"
+    | _ :: _ :: _ -> fail "several variables of the kernel have this name"
+    | [s, v] -> s, v, fail
+
+(* The array variables: pointers of the state of the kernel, by symbol *)
+let resolve_arrays (t : Boundary.t) (a : annotations) =
+  let find = state_var t ~directive:"array" in
+  let arrays = Hashtbl.create 17 in
+  List.iter (fun name ->
+      let s, v, fail = find name in
+        match v.v_ty.desc with
+        | Ptr e when Ty.is_complete e && not (Ty.is_function e) -> Hashtbl.replace arrays s v
+        | _ -> fail "not a pointer to complete objects")
+    a.arrays;
+  arrays
+
+(* The deferred primitives, by name: at most 4 parameters, integers or
+   pointers *)
+let resolve_deferred (t : Boundary.t) (a : annotations) =
+  let deferred = Hashtbl.create 17 in
+  List.iter (fun name ->
+      let fail fmt = Printf.ksprintf failwith ("annotation deferred %s: " ^^ fmt) name in
+      match Hashtbl.find_opt t.prims name with
+      | None -> fail "not a primitive"
+      | Some p ->
+        match p.p_var.v_ty.desc with
+        | Func f when not f.variadic && List.length f.params <= 4
+                      && List.for_all (fun (pa : param) ->
+                          Ty.is_integer pa.pty || Ty.is_pointer pa.pty) f.params ->
+          Hashtbl.replace deferred name (p.p_var, f)
+        | _ -> fail "not a function of at most 4 integer or pointer parameters")
+    a.deferred;
+  deferred
+
+(* The variables named by a directive of the annotations, by symbol *)
+let resolve_vars (t : Boundary.t) ~directive names =
+  let find = state_var t ~directive in
+  let named = Hashtbl.create 17 in
+  List.iter (fun name -> let s, v, _ = find name in Hashtbl.replace named s v) names;
+  named
+
+let resolve_snapshots t (a : annotations) = resolve_vars t ~directive:"snapshot" a.snapshots
+let resolve_transients t (a : annotations) = resolve_vars t ~directive:"transient" a.transients
 
 (* Runtime functions used by the transformed kernel *)
 
@@ -191,6 +281,8 @@ let runtime_fn name ret params =
 let store_fn = lazy (runtime_fn "store" void_ptr [void_ptr; Ty.size_t ()])
 (* the fast paths, defined by [preamble] *)
 let log_fn = lazy (runtime_fn "log" void_ptr [void_ptr; Ty.size_t ()])
+let log_elt_fn = lazy (runtime_fn "log_elt" void_ptr
+                         [void_ptr; Ty.size_t (); void_ptr; Ty.size_t ()])
 let log_in_fn = lazy (runtime_fn "log_in" void_ptr
                         [void_ptr; Ty.size_t (); void_ptr; Ty.size_t (); Ty.ptr Ty.uint])
 let region_fn = lazy (runtime_fn "region" Ty.void [void_ptr; Ty.size_t ()])
@@ -201,6 +293,14 @@ let store_in_fn = lazy (runtime_fn "store_in" void_ptr
                           [void_ptr; Ty.size_t (); void_ptr; Ty.size_t (); Ty.ptr Ty.uint])
 let region_stamped_fn = lazy (runtime_fn "region_stamped" Ty.void
                                 [void_ptr; Ty.size_t (); Ty.ptr Ty.uint])
+let ulong = lazy (Ty.size_t ())
+let thunk_ty = lazy (Ty.mk (Func { ret = Ty.void; proto = true; variadic = false;
+                                   params = List.init 4 (fun _ ->
+                                       { pname = None; pty = Lazy.force ulong }) }))
+let defer_fn = lazy (runtime_fn "defer" Ty.void
+                       (Ty.ptr (Lazy.force thunk_ty) :: List.init 4 (fun _ -> Lazy.force ulong)))
+let region_snapshot_fn = lazy (runtime_fn "region_snapshot" Ty.void [void_ptr; Ty.size_t ()])
+let region_transient_fn = lazy (runtime_fn "region_transient" Ty.void [void_ptr; Ty.size_t ()])
 let stopping_var = lazy
   { (runtime_fn "stopping" Ty.void []) with
     v_ty = { Ty.int with quals = { no_quals with atomic = true } } }
@@ -251,6 +351,29 @@ let stamps_var =
       Hashtbl.add vars v.v_id s;
       s
 
+(* The caches of the array variables, as struct kernel_trail_array *)
+let array_cache =
+  let vars = Hashtbl.create 17 in
+  fun v ->
+    match Hashtbl.find_opt vars v.v_id with
+    | Some c -> c
+    | None ->
+      let c = { v with v_name = prefix ^ "array__" ^ v.v_name; v_id = fresh_id ();
+                       v_ty = Ty.mk (Array (void_ptr, Some 4));
+                       v_storage = (if Boundary.is_external v then Extern else Static) } in
+      Hashtbl.add vars v.v_id c;
+      c
+
+(* The array variable whose element an lvalue is part of *)
+let rec array_root ~arrays e = match e.e with
+  | Member (a, _) -> array_root ~arrays a
+  | Index (a, _) ->
+    begin match (Boundary.strip a).e with
+      | Var v when v.v_global -> arrays v
+      | _ -> None
+    end
+  | _ -> None
+
 let var_expr v = Expr.mk v.v_ty (Var v)
 let decay e = match e.ty.desc with
   | Array (t, _) -> Expr.mk (Ty.ptr t) (Decay e)
@@ -258,18 +381,23 @@ let decay e = match e.ty.desc with
 
 (* An lvalue whose contents are logged first; for a bit-field, the
    enclosing structure is logged. [stamped v] is the stamps of variable
-   [v], if it has some. *)
-let rec log_lvalue ~stamped lv = match lv.e with
+   [v], if it has some; [arrays v] the cache of [v] and the size of its
+   elements, if it is an array variable. *)
+let rec log_lvalue ~stamped ~arrays lv = match lv.e with
   | Member (a, m) when m.m_bitfield <> None ->
-    { lv with e = Member (log_lvalue ~stamped a, m) }
+    { lv with e = Member (log_lvalue ~stamped ~arrays a, m) }
   | _ ->
     let p = addr lv and n = size_of lv.ty in
-    let p = match Option.bind (global_root lv) stamped with
-      | Some (v, stamps) ->
+    let p = match array_root ~arrays lv, Option.bind (global_root lv) stamped with
+      | Some (cache, elt), _ ->
+        cast p.ty (Boundary.call_of (Lazy.force log_elt_fn)
+                     [cast void_ptr p; n; cast void_ptr (decay (var_expr cache));
+                      Expr.mk (Ty.size_t ()) (Const_int (Int64.of_int elt))] void_ptr)
+      | None, Some (v, stamps) ->
         cast p.ty (Boundary.call_of (Lazy.force log_in_fn)
                      [cast void_ptr p; n; cast void_ptr (addr (var_expr v)); size_of v.v_ty;
                       decay (var_expr stamps)] void_ptr)
-      | None -> logged p n
+      | None, None -> logged p n
     in
     Expr.mk lv.ty (Deref p)
 
@@ -299,17 +427,23 @@ let runtime_object lv = match global_root lv with
   | Some v -> is_runtime v.v_name
   | None -> false
 
-let instrument_expr ~annotated ~stamped (t : Boundary.t) e =
-  let not_logged lv = local_object lv || runtime_object lv in
+let instrument_expr ~annotated ~stamped ~arrays ~unlogged ~deferred (t : Boundary.t) e =
+  let unlogged_object lv = match global_root lv with
+    | Some v -> unlogged v
+    | None -> false in
+  let not_logged lv = local_object lv || runtime_object lv || unlogged_object lv in
   match e.e with
   | Assign (_, lv, _) when not_logged lv -> e
   | Incdec (_, lv) when not_logged lv -> e
   | Assign (op, lv, rhs) when not (local_object lv) ->
-    { e with e = Assign (op, log_lvalue ~stamped lv, rhs) }
+    { e with e = Assign (op, log_lvalue ~stamped ~arrays lv, rhs) }
   | Incdec (op, lv) when not (local_object lv) ->
-    { e with e = Incdec (op, log_lvalue ~stamped lv) }
+    { e with e = Incdec (op, log_lvalue ~stamped ~arrays lv) }
   | Call (f, args) ->
     begin match (Boundary.strip f).e with
+      | Var v when Boundary.is_external v && Hashtbl.mem deferred v.v_name ->
+        failwith (Printf.sprintf "a call to the deferred primitive %s is not a statement"
+                    v.v_name)
       | Var v when Boundary.is_external v && Hashtbl.mem t.prims v.v_name ->
         let annotated = Option.value (Hashtbl.find_opt annotated v.v_name) ~default:[] in
         let original = Array.of_list args in
@@ -361,9 +495,10 @@ let poll () =
 let with_poll s = S_block [poll (); s]
 
 (* Map the statements of a function: remove its static local variables,
-   returned in order, and add polls if [polling] *)
-let rec map_stmt ~polling statics s =
-  let m = map_stmt ~polling statics in
+   returned in order, add polls if [polling], and replace the statements
+   [defer] gives a replacement for *)
+let rec map_stmt ~polling ~defer statics s =
+  let m = map_stmt ~polling ~defer statics in
   let body s = if polling then with_poll (m s) else m s in
   match s with
   | S_decl ds ->
@@ -381,8 +516,52 @@ let rec map_stmt ~polling statics s =
   | S_case_range (a, b, s) -> S_case_range (a, b, m s)
   | S_default b -> S_default (m b)
   | S_label (l, b) -> S_label (l, if polling then with_poll (m b) else m b)
-  | S_skip | S_expr _ | S_goto _ | S_break | S_continue | S_return _
+  | S_expr e -> Option.value (defer e) ~default:s
+  | S_skip | S_goto _ | S_break | S_continue | S_return _
   | S_goto_computed _ | S_asm _ -> s
+
+(* The thunks of the deferred primitives, by name: they call the
+   primitive with the arguments given as unsigned longs *)
+let thunk_var =
+  let vars = Hashtbl.create 17 in
+  fun name ->
+    match Hashtbl.find_opt vars name with
+    | Some v -> v
+    | None ->
+      let v = { (runtime_fn ("thunk__" ^ name) Ty.void []) with
+                v_ty = Lazy.force thunk_ty; v_storage = Static } in
+      Hashtbl.add vars name v;
+      v
+
+let thunk_def (prim : var) (f : func_ty) =
+  let thunk = thunk_var prim.v_name in
+  let params = List.init 4 (fun i ->
+      { v_name = Printf.sprintf "a%d" i; v_id = fresh_id (); v_ty = Lazy.force ulong;
+        v_storage = Auto; v_global = false; v_align = None; v_defined = true }) in
+  let args = List.mapi (fun i (pa : param) -> cast pa.pty (var_expr (List.nth params i)))
+      f.params in
+  D_func { var = thunk; storage = Static; spec = no_spec; ty = thunk.v_ty; params;
+           body = S_block [S_expr (Boundary.call_of prim args f.ret)] }
+
+(* A call statement of a deferred primitive, made through the runtime *)
+let defer_call ~deferred used e =
+  let e' = match e.e with
+    | Cast { arg; _ } when Ty.is_void e.ty -> arg
+    | _ -> e in
+  match e'.e with
+  | Call (f, args) ->
+    begin match (Boundary.strip f).e with
+      | Var v when Boundary.is_external v && Hashtbl.mem deferred v.v_name ->
+        Hashtbl.replace used v.v_name (Hashtbl.find deferred v.v_name);
+        let thunk = thunk_var v.v_name in
+        let fp = Expr.mk (Ty.ptr thunk.v_ty) (Decay (var_expr thunk)) in
+        let args = List.map (cast (Lazy.force ulong)) args in
+        let zero = Expr.mk (Lazy.force ulong) (Const_int 0L) in
+        let args = args @ List.init (4 - List.length args) (fun _ -> zero) in
+        Some (S_expr (Boundary.call_of (Lazy.force defer_fn) (fp :: args) Ty.void))
+      | _ -> None
+    end
+  | _ -> None
 
 let unit_name (tu : Boundary.tu) =
   String.map (fun c -> match c with 'a'..'z' | 'A'..'Z' | '0'..'9' -> c | _ -> '_')
@@ -402,12 +581,15 @@ let is_entry_function (t : Boundary.t) name =
 let transform ?(annotations = no_annotations) ~polls (t : Boundary.t)
     (tu : Boundary.tu) (p : program) =
   let annotated = resolve t annotations in
+  let deferred = resolve_deferred t annotations in
+  let used_thunks = Hashtbl.create 7 in
+  let defer = defer_call ~deferred used_thunks in
   let renamed = Hashtbl.create 17 in
   let p = List.concat_map (function
       | D_func ({var; body; _} as d) ->
         let statics = ref [] in
         let polling = List.mem var.v_name polls in
-        let body = map_stmt ~polling statics body in
+        let body = map_stmt ~polling ~defer statics body in
         let body = if polling then with_poll body else body in
         let statics = List.rev_map (fun d -> match d with
             | D_var {var = v; _} ->
@@ -425,6 +607,16 @@ let transform ?(annotations = no_annotations) ~polls (t : Boundary.t)
       | size when size > 0 && not const -> Some (n, v)
       | _ | exception Ty.Incomplete -> None)
       (Boundary.state t) in
+  let named_snapshots = resolve_snapshots t annotations in
+  let is_snapshot (v : var) =
+    Hashtbl.mem named_snapshots (Boundary.sym_of v)
+    || (match Ty.size v.v_ty with
+        | n -> n <= annotations.snapshot_up_to
+        | exception Ty.Incomplete -> false) in
+  let named_transients = resolve_transients t annotations in
+  let is_transient (v : var) = Hashtbl.mem named_transients (Boundary.sym_of v) in
+  (* the variables whose stores are not logged *)
+  let unlogged v = is_snapshot v || is_transient v in
   let state_vars = Hashtbl.create 97 in
   List.iter (fun ((n : Boundary.node), v) ->
       (* a static variable of another unit is not visible here *)
@@ -434,18 +626,48 @@ let transform ?(annotations = no_annotations) ~polls (t : Boundary.t)
   let used = Hashtbl.create 97 in
   let stamps_var v =
     stamps_var v ~name:(Option.value (Hashtbl.find_opt renamed v.v_id) ~default:v.v_name) in
+  let unlogged_state v =
+    match Hashtbl.find_opt state_vars (Boundary.sym_of v) with
+    | Some v -> unlogged v
+    | None -> false in
   let stamped v =
     match Hashtbl.find_opt state_vars (Boundary.sym_of v) with
+    | Some v when unlogged v -> None
     | Some v ->
       let s = stamps_var v in
       Hashtbl.replace used s.v_id s;
       Some (v, s)
     | None -> None
   in
-  let p = Typing.Rewrite.program (instrument_expr ~annotated ~stamped t) p in
+  let array_vars = resolve_arrays t annotations in
+  let used_caches = Hashtbl.create 17 in
+  let arrays v =
+    match Hashtbl.find_opt array_vars (Boundary.sym_of v) with
+    | Some v ->
+      let c = array_cache v in
+      Hashtbl.replace used_caches c.v_id c;
+      let elt = match v.v_ty.desc with Ptr e -> Ty.size e | _ -> assert false in
+      Some (c, elt)
+    | None -> None
+  in
+  let p = Typing.Rewrite.program (instrument_expr ~annotated ~stamped ~arrays ~unlogged:unlogged_state ~deferred t) p in
+  (* the caches of the array variables defined in this unit, declared in
+     the others *)
+  let own_caches = Hashtbl.fold (fun _ v acc ->
+      match Hashtbl.find_opt t.nodes (Boundary.sym_of v) with
+      | Some n when n.n_tu == tu ->
+        let c = array_cache v in
+        Hashtbl.remove used_caches c.v_id;
+        D_var { var = c; storage = (if Boundary.is_external v then Auto else Static);
+                spec = no_spec; ty = c.v_ty; init = None } :: acc
+      | _ -> acc) array_vars [] in
+  let cache_decls = Hashtbl.fold (fun _ c acc -> Boundary.extern_decl c :: acc) used_caches [] in
   (* the registration of the state defined in this unit, with the stamps
      of its variables *)
   let own = List.filter (fun ((n : Boundary.node), _) -> n.n_tu == tu) state in
+  (* transient wins over snapshot-up-to *)
+  let own_transients, own = List.partition (fun (_, v) -> is_transient v) own in
+  let own_snapshots, own = List.partition (fun (_, v) -> is_snapshot v) own in
   let stamps = List.map (fun (_, v) ->
       let s = stamps_var v in
       Hashtbl.remove used s.v_id;
@@ -456,14 +678,23 @@ let transform ?(annotations = no_annotations) ~polls (t : Boundary.t)
   let state = List.map (fun (_, v) ->
       S_expr (Boundary.call_of (Lazy.force region_stamped_fn)
                 [cast void_ptr (addr (var_expr v)); size_of v.v_ty;
-                 decay (var_expr (stamps_var v))] Ty.void)) own in
+                 decay (var_expr (stamps_var v))] Ty.void)) own
+              @ List.map (fun (_, v) ->
+                  S_expr (Boundary.call_of (Lazy.force region_snapshot_fn)
+                            [cast void_ptr (addr (var_expr v)); size_of v.v_ty] Ty.void))
+                own_snapshots
+              @ List.map (fun (_, v) ->
+                  S_expr (Boundary.call_of (Lazy.force region_transient_fn)
+                            [cast void_ptr (addr (var_expr v)); size_of v.v_ty] Ty.void))
+                own_transients in
   let reg = runtime_fn ("register_" ^ unit_name tu) Ty.void [] in
   let reg = { reg with v_storage = Auto } in
   let register = D_func { var = reg; storage = Auto; spec = no_spec; ty = reg.v_ty;
                           params = []; body = S_block state } in
   let decls = List.map (fun f -> Boundary.extern_decl (Lazy.force f))
       [store_fn; region_fn; poll_fn; give_fn; store_string_fn; store_in_fn;
-       region_stamped_fn; stopping_var] in
+       region_stamped_fn; region_snapshot_fn; region_transient_fn; defer_fn;
+       stopping_var] in
   let rename v =
     match Hashtbl.find_opt renamed v.v_id with
     | Some n -> Some n
@@ -471,7 +702,14 @@ let transform ?(annotations = no_annotations) ~polls (t : Boundary.t)
       Some (body_name v.v_name)
     | None -> None
   in
-  decls @ stamps @ stamps_decls @ p @ [register], rename
+  let thunks = Hashtbl.fold (fun _ (prim, f) acc -> (prim, f) :: acc) used_thunks []
+               |> List.sort (fun ((a : var), _) (b, _) -> compare a.v_name b.v_name) in
+  let thunk_decls = List.map (fun (prim, _) ->
+      let v = thunk_var prim.v_name in
+      D_var { var = v; storage = Static; spec = no_spec; ty = v.v_ty; init = None }) thunks in
+  let thunk_defs = List.map (fun (prim, f) -> thunk_def prim f) thunks in
+  decls @ stamps @ stamps_decls @ own_caches @ cache_decls @ thunk_decls @ p
+  @ thunk_defs @ [register], rename
 
 (* The fast paths of the stores, printed at the start of each unit. Most
    stores into variables hit a word already logged: the stamp is checked
@@ -498,6 +736,28 @@ let preamble () =
     Printf.sprintf "          && stamps[w - ((%s)var >> 3)] == kernel_trail_live_epoch))" size;
     "    return p;";
     "  return kernel_trail_store_in(p, n, var, size, stamps);";
+    "}";
+    "struct kernel_trail_array {";
+    "  char *start, *end;";
+    "  unsigned int *stamps;";
+    "  unsigned int fresh;";
+    "  int registered;";
+    "};";
+    Printf.sprintf "extern void *kernel_trail_store_elt(void *, %s, void *, %s);" size size;
+    Printf.sprintf "static inline void *kernel_trail_log_elt(void *p, %s n, void *cache, %s elt)"
+      size size;
+    "{";
+    "  struct kernel_trail_array *a = cache;";
+    "  char *c = p;";
+    "  if (kernel_trail_live_epoch == 0";
+    "      || (c >= a->start && c + n <= a->end";
+    "          && (a->fresh == kernel_trail_live_epoch";
+    Printf.sprintf "              || ((%s)(c + n - 1 - a->start) / elt == (%s)(c - a->start) / elt"
+      size size;
+    Printf.sprintf "                  && a->stamps[(%s)(c - a->start) / elt] == kernel_trail_live_epoch))))"
+      size;
+    "    return p;";
+    "  return kernel_trail_store_elt(p, n, cache, elt);";
     "}";
     "";
   ]

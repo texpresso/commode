@@ -1,0 +1,3 @@
+(cram
+ (deps %{bin:boundary} (glob_files *.c) array.annot ../../runtime/kernel_trail.c
+  ../../runtime/kernel_trail.h))

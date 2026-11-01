@@ -1,0 +1,6 @@
+array cells words pairs
+snapshot ncells
+# last is transient, though small enough for a snapshot
+snapshot-up-to 4
+transient last
+deferred release
