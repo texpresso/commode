@@ -22,11 +22,22 @@ open Types
 
 type config = {
   explicit_casts: bool;
+  (* new names of variables and functions; a renamed declaration loses its
+     asm label *)
+  rename: var -> string option;
 }
 
-let default_config = { explicit_casts = false }
+let default_config = { explicit_casts = false; rename = (fun _ -> None) }
 
 let current = ref default_config
+
+let name_of v = match !current.rename v with
+  | Some n -> n
+  | None -> v.v_name
+
+let label_of v label = match !current.rename v with
+  | Some _ -> None
+  | None -> label
 
 (* Tags of untagged structs, unions and enums, by id *)
 let anonymous : (int, string) Hashtbl.t = Hashtbl.create 7
@@ -227,7 +238,7 @@ and expr_ e =
     float_literal k f
   | Enum_const (name, _) -> p_primary, name
   | String (k, units) -> p_primary, Print.string_literal k units
-  | Var v -> p_primary, v.v_name
+  | Var v -> p_primary, name_of v
   | Decay e -> expr_ e
   | Unop (op, arg) ->
     let sym = match op with
@@ -448,9 +459,10 @@ and tag_lines n t =
 and decl_lines n = function
   | D_var {var; storage; spec; ty; init = i} ->
     (* the scope of an identifier starts after its declarator *)
-    let decl = spec_prefix storage spec ^ ty_decl ~name:var.v_name ty ^
-               asm_label spec.asm_label ^ attributes_after spec.decl_attrs in
-    bind var.v_name B_ordinary;
+    let name = name_of var in
+    let decl = spec_prefix storage spec ^ ty_decl ~name ty ^
+               asm_label (label_of var spec.asm_label) ^ attributes_after spec.decl_attrs in
+    bind name B_ordinary;
     let i = match i with
       | None -> ""
       | Some i -> " = " ^ init i
@@ -475,10 +487,10 @@ and decl_lines n = function
       if f.proto then
         let f = { f with params = List.map2 (fun p v ->
             { p with pname = Some v.v_name }) f.params params } in
-        ty_decl ~name:var.v_name { fty with desc = Func f }, []
+        ty_decl ~name:(name_of var) { fty with desc = Func f }, []
       else
         (* old-style definition: identifier list, then parameter declarations *)
-        let name = var.v_name ^ "(" ^ String.concat ", " names ^ ")" in
+        let name = name_of var ^ "(" ^ String.concat ", " names ^ ")" in
         ty_decl ~name f.ret,
         List.map (fun v -> indent n (ty_decl ~param:true ~name:v.v_name v.v_ty ^ ";"))
           params
@@ -486,7 +498,7 @@ and decl_lines n = function
     (* attributes are not allowed after the declarator of a definition *)
     let attrs = attributes_before (spec.attrs @ spec.decl_attrs) in
     let first = indent n (attrs ^ spec_prefix ~attrs:false storage spec ^ header) in
-    bind var.v_name B_ordinary;
+    bind (name_of var) B_ordinary;
     let body = in_scope (fun () ->
         List.iter (fun v -> bind v.v_name B_ordinary) params;
         stmt_lines n body) in
@@ -645,12 +657,16 @@ let reset () =
   Hashtbl.reset used_tags;
   Hashtbl.reset anonymous_members
 
-let program ?(config = default_config) oc (p : program) =
+(* Prepare to print declarations of [p], in order *)
+let prepare ?(config = default_config) (p : program) =
   reset ();
   current := config;
   (* the tags used anywhere must be known before naming untagged types *)
   List.iter (function D_tag t | D_tag_decl t -> scan_tag t | _ -> ()) p;
-  scan_decls p;
+  scan_decls p
+
+let program ?(config = default_config) oc (p : program) =
+  prepare ~config p;
   List.iter (fun d ->
       List.iter (fun l -> output_string oc l; output_char oc '\n')
         (decl_lines 0 d))

@@ -68,17 +68,22 @@ let anonymous f =
   if !input <> None then raise (Arg.Bad "only one input file is supported");
   input := Some f
 
-(* Preprocess, parse and elaborate the input file. Exits on preprocessing
-   errors; returns the program and whether it was elaborated without
-   errors. *)
-let elaborate () =
-  let path = Option.value !input ~default:"<stdin>" in
+(* Preprocess, parse and elaborate the input file (or [path]). Exits on
+   preprocessing errors; returns the program and whether it was elaborated
+   without errors. *)
+let rec elaborate () =
+  match !input with
+  | Some path -> elaborate_file path
+  | None -> elaborate_file "<stdin>"
+
+and elaborate_file path =
+  let stdin_input = path = "<stdin>" in
   let options = { Pp.Expand.default_options with
                   quote_dirs = List.rev !quote_dirs; include_dirs = List.rev !include_dirs;
                   system_dirs = List.rev !system_dirs; defines = List.rev !defines;
                   target = !target } in
   let session = Pp.Expand.create options in
-  if !input = None then Pp.Expand.set_file session path (In_channel.input_all stdin);
+  if stdin_input then Pp.Expand.set_file session path (In_channel.input_all stdin);
   let pp = Pp.Expand.preprocess session path in
   if Frontend.report_diagnostics session pp then exit 1;
   let ast = Frontend.parse ~typedef_names:Typing.Elab.builtin_typedef_names

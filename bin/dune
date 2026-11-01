@@ -21,3 +21,9 @@
  (public_name preprocess)
  (modules preprocess)
  (libraries pp target))
+
+(executable
+ (name boundary_main)
+ (public_name boundary)
+ (modules boundary_main)
+ (libraries typing cli boundary))

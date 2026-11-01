@@ -19,7 +19,7 @@ let () =
   Arg.parse opts Cli.anonymous usage_msg;
   let program, ok = Cli.elaborate () in
   if not ok then exit 1;
-  let config = { Typing.Cprint.explicit_casts = !explicit_casts } in
+  let config = { Typing.Cprint.default_config with explicit_casts = !explicit_casts } in
   match !output with
   | None -> Typing.Cprint.program ~config stdout program
   | Some f -> Out_channel.with_open_text f (fun oc -> Typing.Cprint.program ~config oc program)
