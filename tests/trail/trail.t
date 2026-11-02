@@ -247,7 +247,7 @@ the primitive fill wrote; an interrupted call returns from its entry point.
   $ gcc kernel.o entries.o prims.o kernel_trail.o driver.o -o run && ./run
   checkpoint: total 3, name "before", list 2 1
   modified: total 6, name "-----e", list 4 1*
-  logged 8 words, trail of 7 entries
+  logged 9 words, trail of 7 entries
   backtracked: total 3, name "before", list 2 1
   count() = 2
   spin interrupted: 1 after 1000 ticks

@@ -12,8 +12,9 @@
    knows it, with the stamps of its words: no lookup is needed.
 
    Blocks allocated since the last checkpoint need no logging: backtracking
-   frees them. While a checkpoint is live, frees are deferred, until all
-   checkpoints are released. */
+   frees them. The blocks of the kernel are in an arena (see Allocation);
+   the frees of other blocks are deferred while a checkpoint is live, until
+   all checkpoints are released. */
 
 #include <limits.h>
 #include <malloc.h>
@@ -60,9 +61,7 @@ struct region {
   int heap, live;
   /* whether the stamps belong to the runtime */
   int own_stamps;
-  /* whether the kernel freed the block, while a checkpoint is live; for
-     a block of the arena, NEEDED if its contents are those of a live
-     checkpoint */
+  /* whether the kernel freed the block, while a checkpoint is live */
   int freed;
   /* the number of regions added before it, restored by the backtracks:
      the same in replays, unlike addresses */
@@ -74,13 +73,7 @@ struct region {
   uint32_t *elt_stamps;
   /* a transient variable: neither logged nor hashed */
   int transient;
-  /* the epoch in which [freed] and [serial] were last logged */
-  uint32_t meta;
-  /* a volatile block: its index in vols, plus one, or 0 */
-  size_t vol;
 };
-
-enum { NEEDED = 2 };
 
 /* regions, by id; region_count is the number of ids used */
 static struct region *regions;
@@ -91,13 +84,11 @@ static size_t free_count, free_cap;
 #define CACHE 4
 static size_t cache[CACHE] = { SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX };
 
-/* The arena, where the kernel allocates its blocks (see Allocation), and
-   the region of each of its granules of 16 bytes; the other regions, the
-   variables of the kernel, by page */
+/* The arena, where the kernel allocates its blocks (see Allocation), in
+   slabs; the other regions, the variables of the kernel, by page */
 #define ARENA_SIZE ((size_t)1 << 38)
 #define GRANULE_BITS 4
 static char *arena, *arena_top;
-static uint32_t *granules;
 /* The stamps of the words of the arena, at a fixed offset: the fast path
    of the transformed kernel checks them inline (kernel_trail_log) */
 char *kernel_trail_arena;
@@ -156,16 +147,10 @@ static struct page *page_slot(uintptr_t page, int create)
   return &pages[h];
 }
 
-/* Id of the region containing [a], or SIZE_MAX */
+/* Id of the region containing [a] outside the arena, or SIZE_MAX */
 static size_t find(uintptr_t a)
 {
-  if (in_arena((void *)a)) {
-    if (a >= (uintptr_t)arena_top) return SIZE_MAX;
-    /* a removed region leaves its granules behind */
-    size_t id = granules[(a - (uintptr_t)arena) >> GRANULE_BITS];
-    struct region *r = &regions[id];
-    return id < region_count && r->live && r->start <= a && a < r->end ? id : SIZE_MAX;
-  }
+  if (in_arena((void *)a)) return SIZE_MAX;
   for (int k = 0; k < CACHE; k++) {
     size_t id = cache[k];
     if (id != SIZE_MAX && regions[id].start <= a && a < regions[id].end) {
@@ -204,17 +189,7 @@ static size_t add_region(void *p, size_t n, int heap)
     }
     id = region_count++;
   }
-  regions[id] = (struct region){ a, a + n, NULL, heap, 1, 1, 0, serials++, 0, NULL };
-  if (in_arena(p)) {
-    /* blocks of the arena are aligned on granules, their sizes multiples */
-    for (uintptr_t g = (a - (uintptr_t)arena) >> GRANULE_BITS,
-           e = (a + n - 1 - (uintptr_t)arena) >> GRANULE_BITS; g <= e; g++)
-      granules[g] = (uint32_t)id;
-    /* the stamps of a block removed by a backtrack are of a past epoch */
-    regions[id].stamps = &kernel_trail_shadow[(a - (uintptr_t)arena) >> 3];
-    regions[id].own_stamps = 0;
-    return id;
-  }
+  regions[id] = (struct region){ a, a + n, NULL, heap, 1, 1, 0, serials++, 0, NULL, 0 };
   for (uintptr_t page = a >> PAGE_BITS; page <= (a + n - 1) >> PAGE_BITS; page++) {
     struct page *pg = page_slot(page, 1);
     if (pg->n == pg->cap) {
@@ -244,8 +219,7 @@ static void invalidate_arrays(uintptr_t start)
 static void remove_region(size_t id)
 {
   struct region *r = &regions[id];
-  for (uintptr_t page = r->start >> PAGE_BITS;
-       !in_arena((void *)r->start) && page <= (r->end - 1) >> PAGE_BITS; page++) {
+  for (uintptr_t page = r->start >> PAGE_BITS; page <= (r->end - 1) >> PAGE_BITS; page++) {
     struct page *pg = page_slot(page, 0);
     for (uint32_t k = 0; k < pg->n; k++)
       if (pg->ids[k] == id) {
@@ -283,11 +257,9 @@ static size_t block(void *p)
 
 /* GIVEN: an allocation whose block left the kernel */
 /* DEFER: a call to a primitive, made when no checkpoint is live */
-/* META: the state of a block of the arena before it was freed or reused,
-   its [freed] in [len] and its serial in [old] */
 /* RANGE: the old contents of several words, at offset [old] of the spill;
    VOLATILE, UNVOLATILE: a block becomes, or stops being, volatile */
-enum kind { WORD, RANGE, ALLOC, FREE, GIVEN, DEFER, META, VOLATILE, UNVOLATILE };
+enum kind { WORD, RANGE, ALLOC, FREE, GIVEN, DEFER, VOLATILE, UNVOLATILE };
 
 /* An entry: its address, below 2^48, its kind and its length (below
    2^12, that of a RANGE is in the spill) packed in [head] */
@@ -341,6 +313,19 @@ static void *reserve(size_t n)
   void *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
   if (p == MAP_FAILED) fail("cannot map the trail");
   return p;
+}
+
+/* Give the pages of the trail and the spill after their first [n] entries
+   and [spill_n] bytes back to the system */
+static void shrink(size_t n, size_t spill_n)
+{
+  if (!trail) return;
+  size_t a = (n * sizeof *trail + 4095) & ~(size_t)4095, b = (length * sizeof *trail + 4095) & ~(size_t)4095;
+  if (b > a) madvise((char *)trail + a, b - a, MADV_DONTNEED);
+  a = (spill_n + 4095) & ~(size_t)4095, b = (spill_len + 4095) & ~(size_t)4095;
+  if (b > a) madvise(spill + a, b - a, MADV_DONTNEED);
+  length = n;
+  spill_len = spill_n;
 }
 
 static void push(enum kind kind, void *addr, uint32_t len)
@@ -410,11 +395,89 @@ static uint32_t *word_stamps(struct region *r)
   return r->stamps;
 }
 
-/* A block of the arena allocated since the last checkpoint: above the top
-   of the arena then (a reused block keeps its place) */
-static int fresh(const struct region *r)
+/* The blocks of the arena (see Allocation): slabs of SLAB bytes, each
+   cut into blocks of one size class, from its start; a large block takes
+   slabs of its own. The class of each slab, and for the slabs after the
+   first of a large block, their distance to it, are in [slabs]. Each class
+   has a free list, linked through the first word of its blocks, and the
+   uncut part of its last slab, [bump, end): saved at each checkpoint, with
+   the top of the arena. */
+#define SLAB_BITS 16
+#define SLAB ((size_t)1 << SLAB_BITS)
+#define LARGE (SLAB / 4)
+#define CLASSES 256
+static uint32_t *slabs;
+struct cls { char *head; size_t n; char *bump, *end; };
+static struct cls classes[CLASSES];
+static struct cls *marks_classes;
+
+/* The size of the blocks of class [c] (see size_class) */
+static size_t class_size(unsigned c)
 {
-  return r->heap && r->start >= (uintptr_t)marks_arena[depth - 1];
+  if (c < 32) return (c + 1) * 16;
+  unsigned k = 9 + (c - 32) / 4, q = (c - 32) % 4 + 1;
+  return ((size_t)1 << k) + q * ((size_t)1 << (k - 2));
+}
+
+/* The state of the blocks, 2 bits per granule at their start, logged:
+   whether the block is free, and if it is, whether its contents are
+   those of a live checkpoint (NEEDED) */
+enum { FREED = 1, NEEDED = 2 };
+static uint64_t *bits;
+static uint32_t *bit_stamps;
+#define BITS_SIZE ((ARENA_SIZE >> GRANULE_BITS) / 4)
+/* the volatile blocks, 1 bit per granule, restored by the trail entries */
+static uint64_t *vol_bits;
+
+static unsigned get_bits(uintptr_t b)
+{
+  size_t g = (b - (uintptr_t)arena) >> GRANULE_BITS;
+  return (unsigned)(bits[g >> 5] >> (2 * (g & 31))) & 3;
+}
+
+/* logged unless the block was cut since the last checkpoint: its bits
+   are then dead at it */
+static void set_bits(uintptr_t b, unsigned v, int is_fresh)
+{
+  size_t g = (b - (uintptr_t)arena) >> GRANULE_BITS;
+  uint64_t *w = &bits[g >> 5];
+  if (depth > 0 && !is_fresh) log_words((uintptr_t)w, 8, (uintptr_t)bits, (uintptr_t)bits + BITS_SIZE, bit_stamps);
+  *w = (*w & ~((uint64_t)3 << (2 * (g & 31)))) | (uint64_t)v << (2 * (g & 31));
+}
+
+static int is_vol(uintptr_t b)
+{
+  size_t g = (b - (uintptr_t)arena) >> GRANULE_BITS;
+  return (int)(vol_bits[g >> 6] >> (g & 63)) & 1;
+}
+
+static uint32_t *shadow_of(uintptr_t b)
+{
+  return &kernel_trail_shadow[(b - (uintptr_t)arena) >> 3];
+}
+
+/* The block of the arena containing [a], cut from its slab: its start
+   and end, and its class */
+static int arena_block(uintptr_t a, uintptr_t *start, uintptr_t *end, unsigned *cp)
+{
+  if (a < (uintptr_t)arena || a >= (uintptr_t)arena_top) return 0;
+  size_t s = (a - (uintptr_t)arena) >> SLAB_BITS;
+  uint32_t info = slabs[s];
+  unsigned c = info & 255;
+  uintptr_t base = (uintptr_t)arena + ((s - (info >> 8)) << SLAB_BITS);
+  size_t size = class_size(c);
+  uintptr_t b = size > LARGE ? base : base + (a - base) / size * size;
+  if (a >= b + size) return 0;
+  if (b >= (uintptr_t)classes[c].bump && b < (uintptr_t)classes[c].end) return 0;
+  *start = b, *end = b + size, *cp = c;
+  return 1;
+}
+
+/* A block of the arena cut since the last checkpoint */
+static int arena_fresh(uintptr_t b, unsigned c)
+{
+  const struct cls *m = &marks_classes[(depth - 1) * CLASSES + c];
+  return b >= (uintptr_t)marks_arena[depth - 1] || (b >= (uintptr_t)m->bump && b < (uintptr_t)m->end);
 }
 
 #define SMALL_BLOCK 256
@@ -422,18 +485,21 @@ static int fresh(const struct region *r)
 void *kernel_trail_store(void *p, size_t n)
 {
   if (depth == 0 || n == 0) return p;
-  size_t i = find((uintptr_t)p);
-  if (i == SIZE_MAX) return p;
-  struct region *r = &regions[i];
-  uintptr_t a = (uintptr_t)p;
-  /* a small block of the arena, an object initialized field by field, is
-     taken whole: one entry, and its other stores take the fast path */
-  if (in_arena(p) && r->end - r->start <= SMALL_BLOCK) a = r->start, n = r->end - r->start;
-  if (fresh(r)) {
+  uintptr_t a = (uintptr_t)p, b, e;
+  unsigned c;
+  if (in_arena(p)) {
+    if (!arena_block(a, &b, &e, &c)) return p;
+    /* a small block, an object initialized field by field, is taken
+       whole: one entry, and its other stores take the fast path */
+    if (e - b <= SMALL_BLOCK) a = b, n = e - b;
     /* new since the last checkpoint: stamped, for the fast path */
-    if (in_arena(p)) fresh_words(a, n, r->start, r->end, r->stamps);
+    if (arena_fresh(b, c)) fresh_words(a, n, b, e, shadow_of(b));
+    else log_words(a, n, b, e, shadow_of(b));
     return p;
   }
+  size_t i = find(a);
+  if (i == SIZE_MAX) return p;
+  struct region *r = &regions[i];
   log_words(a, n, r->start, r->end, word_stamps(r));
   return p;
 }
@@ -475,25 +541,75 @@ static uintptr_t stack_dead(const struct stack *s)
 static void mark_stacks(size_t d)
 {
   for (size_t k = 0; k < stack_count; k++) {
-    size_t i = find((uintptr_t)*stacks[k].var);
-    marks_stacks[d * stack_count + k] =
-      (struct stack_mark){ i == SIZE_MAX ? 0 : regions[i].start, stack_dead(&stacks[k]) };
+    uintptr_t a = (uintptr_t)*stacks[k].var, b = 0, e;
+    unsigned c;
+    size_t i = find(a);
+    if (i != SIZE_MAX) b = regions[i].start;
+    else if (!arena_block(a, &b, &e, &c)) b = 0;
+    marks_stacks[d * stack_count + k] = (struct stack_mark){ b, stack_dead(&stacks[k]) };
   }
+}
+
+/* The element sizes and stamps of the blocks of the arena used as arrays
+   (kernel_trail_store_elt), by start, in an open hash table */
+struct elts { uintptr_t start, end; size_t elt; uint32_t *stamps; };
+static struct elts *elts;
+static size_t elt_count, elt_cap;
+
+static struct elts *elts_of(uintptr_t start)
+{
+  if (2 * (elt_count + 1) > elt_cap) {
+    size_t cap = elt_cap ? 2 * elt_cap : 64;
+    struct elts *t = calloc(cap, sizeof *t);
+    if (!t) fail("out of memory");
+    for (size_t k = 0; k < elt_cap; k++)
+      if (elts[k].start) {
+        size_t h = page_hash(elts[k].start, cap);
+        while (t[h].start) h = (h + 1) & (cap - 1);
+        t[h] = elts[k];
+      }
+    free(elts);
+    elts = t, elt_cap = cap;
+  }
+  size_t h = page_hash(start, elt_cap);
+  while (elts[h].start && elts[h].start != start) h = (h + 1) & (elt_cap - 1);
+  if (!elts[h].start) elts[h].start = start, elt_count++;
+  return &elts[h];
 }
 
 void *kernel_trail_store_elt(void *p, size_t n, void *cache, size_t elt)
 {
   if (depth == 0 || n == 0) return p;
   struct kernel_trail_array *a = cache;
-  size_t i = find((uintptr_t)p);
-  if (i == SIZE_MAX) return p;
-  struct region *r = &regions[i];
-  if (r->elt == 0) {
-    r->elt = elt;
-    r->elt_stamps = elt == 8 && r->start % 8 == 0 ? word_stamps(r)
-      : calloc((r->end - r->start + elt - 1) / elt, sizeof *r->elt_stamps);
-    if (!r->elt_stamps) fail("out of memory");
-  } else if (r->elt != elt)
+  uintptr_t start, end;
+  uint32_t *stamps;
+  size_t *r_elt;
+  uint32_t **elt_stamps;
+  int is_fresh;
+  unsigned cl;
+  if (in_arena(p)) {
+    if (!arena_block((uintptr_t)p, &start, &end, &cl)) return p;
+    struct elts *x = elts_of(start);
+    /* a block cut again, after a backtrack */
+    if (x->end != end) {
+      if (x->stamps != shadow_of(start)) free(x->stamps);
+      x->end = end, x->elt = 0, x->stamps = NULL;
+    }
+    stamps = shadow_of(start), r_elt = &x->elt, elt_stamps = &x->stamps;
+    is_fresh = arena_fresh(start, cl);
+  } else {
+    size_t i = find((uintptr_t)p);
+    if (i == SIZE_MAX) return p;
+    struct region *r = &regions[i];
+    start = r->start, end = r->end, stamps = word_stamps(r);
+    r_elt = &r->elt, elt_stamps = &r->elt_stamps, is_fresh = 0;
+  }
+  if (*r_elt == 0) {
+    *r_elt = elt;
+    *elt_stamps = elt == 8 && start % 8 == 0 ? stamps
+      : calloc((end - start + elt - 1) / elt, sizeof **elt_stamps);
+    if (!*elt_stamps) fail("out of memory");
+  } else if (*r_elt != elt)
     /* the block is also used as an array of another type */
     return kernel_trail_store(p, n);
   if (!a->registered) {
@@ -501,26 +617,24 @@ void *kernel_trail_store_elt(void *p, size_t n, void *cache, size_t elt)
     arrays = xrealloc(arrays, (array_count + 1) * sizeof *arrays);
     arrays[array_count++] = a;
   }
-  a->start = (char *)r->start;
-  a->end = (char *)r->end;
-  a->stamps = r->elt_stamps;
-  int is_fresh = fresh(r);
+  a->start = (char *)start;
+  a->end = (char *)end;
+  a->stamps = *elt_stamps;
   a->fresh = is_fresh ? epoch : 0;
   if (is_fresh) return p;
   uintptr_t c = (uintptr_t)p;
-  uint32_t *stamps = word_stamps(r);
   /* the elements of a stack dead at the checkpoint are not logged */
   uintptr_t dead = UINTPTR_MAX;
   if (a->stack) {
     const struct stack_mark *m = &marks_stacks[(depth - 1) * stack_count + a->stack - 1];
-    if (m->block == r->start) dead = m->dead;
+    if (m->block == start) dead = m->dead;
   }
-  for (size_t k = (c - r->start) / elt; k <= (c + n - 1 - r->start) / elt; k++)
-    if (r->elt_stamps[k] != epoch) {
+  for (size_t k = (c - start) / elt; k <= (c + n - 1 - start) / elt; k++)
+    if ((*elt_stamps)[k] != epoch) {
       /* the whole element, with the words already logged skipped */
-      if (r->start + k * elt < dead)
-        log_words(r->start + k * elt, elt, r->start, r->end, stamps);
-      r->elt_stamps[k] = epoch;
+      if (start + k * elt < dead)
+        log_words(start + k * elt, elt, start, end, stamps);
+      (*elt_stamps)[k] = epoch;
     }
   return p;
 }
@@ -566,57 +680,67 @@ void kernel_trail_region_transient(void *p, size_t n)
   regions[add_region(p, n, 0)].transient = 1;
 }
 
-/* The volatile blocks, by region id: the state of the threads of an
+/* The volatile blocks of the arena: the state of the threads of an
    interpreter, whose stores are not logged (annotation [untracked]): they
    are copied whole with the snapshot of each checkpoint, and written back
    by the backtracks, after the trail is undone. Their words are stamped
    with each new epoch, so that the stores the kernel still checks into
    them take the fast path. */
-static size_t *vols, vol_count, vol_cap;
+static struct vol { uintptr_t start, end; } *vols;
+static size_t vol_count, vol_cap;
 static size_t vol_bytes;
 
-static void vol_add(size_t i)
+static void vol_flip(uintptr_t b)
 {
+  size_t g = (b - (uintptr_t)arena) >> GRANULE_BITS;
+  vol_bits[g >> 6] ^= (uint64_t)1 << (g & 63);
+}
+
+static void vol_add(uintptr_t b)
+{
+  uintptr_t start, end;
+  unsigned c;
+  if (!arena_block(b, &start, &end, &c)) fail("inconsistent volatile blocks");
   if (vol_count == vol_cap) {
     vol_cap = vol_cap ? 2 * vol_cap : 64;
     vols = xrealloc(vols, vol_cap * sizeof *vols);
   }
-  vols[vol_count++] = i;
-  regions[i].vol = vol_count;
-  vol_bytes += regions[i].end - regions[i].start;
+  vols[vol_count++] = (struct vol){ start, end };
+  vol_flip(start);
+  vol_bytes += end - start;
 }
 
-static void vol_remove(size_t i)
+static void vol_remove(uintptr_t b)
 {
-  size_t k = regions[i].vol - 1;
+  size_t k = 0;
+  while (k < vol_count && vols[k].start != b) k++;
+  if (k == vol_count) fail("inconsistent volatile blocks");
+  vol_bytes -= vols[k].end - vols[k].start;
   vols[k] = vols[--vol_count];
-  regions[vols[k]].vol = k + 1;
-  regions[i].vol = 0;
-  vol_bytes -= regions[i].end - regions[i].start;
+  vol_flip(b);
 }
 
 static void stamp_volatiles(void)
 {
-  for (size_t k = 0; k < vol_count; k++) {
-    struct region *r = &regions[vols[k]];
-    fresh_words(r->start, r->end - r->start, r->start, r->end, r->stamps);
-  }
+  for (size_t k = 0; k < vol_count; k++)
+    fresh_words(vols[k].start, vols[k].end - vols[k].start, vols[k].start, vols[k].end,
+                shadow_of(vols[k].start));
 }
 
 void kernel_trail_volatile(void *p)
 {
-  size_t i = in_arena(p) ? find((uintptr_t)p) : SIZE_MAX;
-  if (i == SIZE_MAX) fail("a volatile block not allocated by the kernel");
-  struct region *r = &regions[i];
-  if (r->vol) return;
+  uintptr_t b, e;
+  unsigned c;
+  if (!in_arena(p) || !arena_block((uintptr_t)p, &b, &e, &c) || (get_bits(b) & FREED))
+    fail("a volatile block not allocated by the kernel");
+  if (is_vol(b)) return;
   if (depth > 0) {
     /* its contents at the last checkpoint, if it existed */
-    if (!fresh(r))
-      log_words(r->start, r->end - r->start, r->start, r->end, r->stamps);
-    fresh_words(r->start, r->end - r->start, r->start, r->end, r->stamps);
-    push(VOLATILE, (void *)r->start, 0);
+    if (!arena_fresh(b, c)) log_words(b, e - b, b, e, shadow_of(b));
+    fresh_words(b, e - b, b, e, shadow_of(b));
+    push(VOLATILE, (void *)b, 0);
   }
-  vol_add(i);
+  vol_add(b);
 }
 
 /* The variables copied at each checkpoint, then the volatile blocks: their
@@ -638,8 +762,7 @@ static void *take_snapshot(void)
   memcpy(q, &vol_count, sizeof vol_count);
   q += sizeof vol_count;
   for (size_t k = 0; k < vol_count; k++) {
-    struct region *r = &regions[vols[k]];
-    size_t a = r->start, len = r->end - r->start;
+    size_t a = vols[k].start, len = vols[k].end - vols[k].start;
     memcpy(q, &a, sizeof a);
     memcpy(q + sizeof a, &len, sizeof len);
     memcpy(q + 2 * sizeof a, (void *)a, len);
@@ -684,26 +807,20 @@ void kernel_trail_region(void *p, size_t n)
 static int running;
 
 /* The arena: the blocks of the kernel are allocated there,
-   deterministically: so that the replays get the same
-   addresses as the first run (Lua hashes pointers). A block takes the
-   last freed block of its size class, or the top of the arena; the free
-   lists and the top are part of the state, restored by the backtracks.
-   The free lists are linked through the first word of their blocks,
-   logged as a store; their heads and the top are saved at each
-   checkpoint, and the state of a block below the top, whether it is free
-   and its serial, is logged once per epoch (META).
+   deterministically: so that the replays get the same addresses as the
+   first run (Lua hashes pointers). A block takes the last freed block of
+   its size class, or is cut from the last slab of its class, or from a new
+   slab at the top of the arena (see the blocks of the arena). The free
+   lists, the slabs and the top are part of the state, restored by the
+   backtracks: the links and the state bits of the blocks are logged as
+   stores, the rest is saved at each checkpoint.
 
    The contents of a free block are dead, unless it was live at a live
-   checkpoint: it is NEEDED if it was live at the last one when it was
-   freed (one before, it was freed before the last one, and then NEEDED
-   if the earlier one needed it). A reused block is logged whole if it is
-   NEEDED; otherwise only its link is, the rest of it is stamped as new.
-   It is zeroed. */
-#define CLASSES 256
-struct free_list { void *head; size_t n; };
-static struct free_list free_lists[CLASSES];
-/* the free lists at each checkpoint */
-static struct free_list *marks_free;
+   checkpoint: it is NEEDED if, when it was freed, some of its words were
+   not logged since the last checkpoint (one before, it was freed before
+   the last one, and then NEEDED if the earlier one needed it). A reused
+   block is logged whole if it is NEEDED; otherwise only its link is, the
+   rest of it is stamped as new. It is zeroed. */
 
 /* The main stack, from its mapping and its limit of growth, clipped to the
    mappings below it */
@@ -736,14 +853,13 @@ static void arena_map(void)
   stack_span();
   void *m = mmap(NULL, ARENA_SIZE, PROT_READ | PROT_WRITE,
                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-  void *g = mmap(NULL, (ARENA_SIZE >> GRANULE_BITS) * sizeof *granules, PROT_READ | PROT_WRITE,
-                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-  void *s = mmap(NULL, (ARENA_SIZE >> 3) * sizeof *kernel_trail_shadow, PROT_READ | PROT_WRITE,
-                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-  if (m == MAP_FAILED || g == MAP_FAILED || s == MAP_FAILED) fail("cannot map the arena");
+  if (m == MAP_FAILED) fail("cannot map the arena");
   arena = arena_top = kernel_trail_arena = m;
-  granules = g;
-  kernel_trail_shadow = s;
+  kernel_trail_shadow = reserve((ARENA_SIZE >> 3) * sizeof *kernel_trail_shadow);
+  slabs = reserve((ARENA_SIZE >> SLAB_BITS) * sizeof *slabs);
+  bits = reserve(BITS_SIZE);
+  bit_stamps = reserve(BITS_SIZE / 8 * sizeof *bit_stamps);
+  vol_bits = reserve(BITS_SIZE / 2);
 }
 
 /* The size class of [n] bytes, and its size: multiples of 16 bytes up to
@@ -762,67 +878,82 @@ static unsigned size_class(size_t n, size_t *size)
   return 32 + (unsigned)(k - 9) * 4 + (unsigned)(q - 1);
 }
 
-/* Log the state of the block [r] of the arena, before a change */
-static void log_meta(struct region *r)
+/* A new block of class [c], of [size] bytes, from the last slab of its
+   class or a new one */
+static char *cut(unsigned c, size_t size)
 {
-  if (depth == 0 || fresh(r) || r->meta == epoch) return;
-  r->meta = epoch;
-  push(META, (void *)r->start, (uint32_t)r->freed);
-  trail[length - 1].old = r->serial;
+  struct cls *k = &classes[c];
+  if (size > LARGE || !k->bump || k->bump + size > k->end) {
+    size_t n = size > LARGE ? (size + SLAB - 1) >> SLAB_BITS : 1;
+    if ((size_t)(arena + ARENA_SIZE - arena_top) < n * SLAB) fail("the arena is full");
+    size_t s = (size_t)(arena_top - arena) >> SLAB_BITS;
+    for (size_t j = 0; j < n; j++) slabs[s + j] = c | (uint32_t)j << 8;
+    char *p = arena_top;
+    arena_top += n * SLAB;
+    if (size > LARGE) return p;
+    k->bump = p, k->end = p + SLAB;
+  }
+  char *p = k->bump;
+  k->bump += size;
+  return p;
 }
 
-/* A block of the arena for [n] bytes, zeroed: a block from the top, as
-   the memory above it may hold blocks undone by a backtrack */
+/* A block of the arena for [n] bytes, zeroed: a new one too, as its
+   memory may hold blocks undone by a backtrack */
 static void *arena_alloc(size_t n)
 {
   size_t size;
   unsigned c = size_class(n, &size);
-  if (free_lists[c].head) {
-    void *p = free_lists[c].head;
-    size_t i = block(p);
-    if (i == SIZE_MAX) fail("a free block of the arena without region");
-    struct region *r = &regions[i];
-    size_t len = r->end - r->start;
-    free_lists[c].head = *(void **)p;
-    free_lists[c].n--;
-    if (depth > 0 && !fresh(r) && r->freed == NEEDED)
-      kernel_trail_store(p, len);
-    else if (depth > 0) {
-      if (!fresh(r)) log_words(r->start, sizeof(void *), r->start, r->end, r->stamps);
-      fresh_words(r->start, len, r->start, r->end, r->stamps);
+  struct cls *k = &classes[c];
+  char *p;
+  int is_fresh = 1;
+  if (k->head) {
+    p = k->head;
+    uintptr_t b = (uintptr_t)p;
+    k->head = *(char **)p;
+    k->n--;
+    if (depth > 0) {
+      is_fresh = arena_fresh(b, c);
+      if (!is_fresh && (get_bits(b) & NEEDED))
+        log_words(b, size, b, b + size, shadow_of(b));
+      else {
+        if (!is_fresh) log_words(b, sizeof(void *), b, b + size, shadow_of(b));
+        fresh_words(b, size, b, b + size, shadow_of(b));
+      }
     }
-    log_meta(r);
-    r->freed = 0;
-    r->serial = serials++;
-    /* its dead contents depend on the checkpoints */
-    memset(p, 0, len);
-    return p;
-  }
-  if ((size_t)(arena + ARENA_SIZE - arena_top) < size) fail("the arena is full");
-  void *p = arena_top;
-  arena_top += size;
+  } else
+    p = cut(c, size);
+  set_bits((uintptr_t)p, 0, is_fresh);
   memset(p, 0, size);
-  add_region(p, size, 1);
   return p;
 }
 
-static void arena_free(void *p, size_t i)
+static void arena_free(void *p)
 {
-  size_t size;
-  unsigned c = size_class(regions[i].end - regions[i].start, &size);
-  if (regions[i].vol) {
-    vol_remove(i);
+  uintptr_t b, e;
+  unsigned c;
+  if (!arena_block((uintptr_t)p, &b, &e, &c) || b != (uintptr_t)p || (get_bits(b) & FREED))
+    fail("free of a block of the arena not allocated");
+  if (is_vol(b)) {
+    vol_remove(b);
     if (depth > 0) push(UNVOLATILE, p, 0);
   }
-  struct region *r = &regions[i];
-  log_meta(r);
-  /* live at the last checkpoint: neither new nor reused since */
-  int needed = depth > 0 && !fresh(r) && r->serial < marks_serials[depth - 1];
-  r->freed = needed ? NEEDED : 1;
-  if (depth > 0 && !fresh(r)) log_words(r->start, sizeof(void *), r->start, r->end, r->stamps);
-  *(void **)p = free_lists[c].head;
-  free_lists[c].head = p;
-  free_lists[c].n++;
+  unsigned state = FREED;
+  int is_fresh = depth == 0 || arena_fresh(b, c);
+  if (!is_fresh) {
+    uint32_t *st = shadow_of(b);
+    for (size_t w = 0; w < (e - b) >> 3; w++)
+      if (st[w] != epoch) {
+        state |= NEEDED;
+        break;
+      }
+    log_words(b, sizeof(void *), b, e, st);
+  }
+  set_bits(b, state, is_fresh);
+  struct cls *k = &classes[c];
+  *(char **)p = k->head;
+  k->head = p;
+  k->n++;
 }
 
 void kernel_trail_attach(const struct kernel_trail_outside *o)
@@ -856,7 +987,7 @@ kernel_checkpoint_t kernel_trail_checkpoint(void)
     marks_countdown = xrealloc(marks_countdown, marks_cap * sizeof *marks_countdown);
     marks_serials = xrealloc(marks_serials, marks_cap * sizeof *marks_serials);
     marks_arena = xrealloc(marks_arena, marks_cap * sizeof *marks_arena);
-    marks_free = xrealloc(marks_free, marks_cap * CLASSES * sizeof *marks_free);
+    marks_classes = xrealloc(marks_classes, marks_cap * CLASSES * sizeof *marks_classes);
     marks_snapshot = xrealloc(marks_snapshot, marks_cap * sizeof *marks_snapshot);
     marks_stacks = xrealloc(marks_stacks, marks_cap * stack_count * sizeof *marks_stacks + 1);
   }
@@ -868,7 +999,7 @@ kernel_checkpoint_t kernel_trail_checkpoint(void)
   marks_countdown[depth] = kernel_trail_countdown;
   marks_suspended[depth] = kernel_trail_suspended;
   marks_outside[depth] = outside ? outside->save() : NULL;
-  memcpy(&marks_free[depth * CLASSES], free_lists, sizeof free_lists);
+  memcpy(&marks_classes[depth * CLASSES], classes, sizeof classes);
   marks[depth++] = length;
   next_epoch();
   stamp_volatiles();
@@ -894,13 +1025,6 @@ void kernel_trail_backtrack(kernel_checkpoint_t c)
         spill_len = e->old;
         break;
       }
-      case META: {
-        struct region *r = &regions[block(addr)];
-        r->freed = E_LEN(e);
-        r->serial = e->old;
-        r->meta = 0;
-        break;
-      }
       case FREE: {
         /* the block is alive again */
         size_t i = block(addr);
@@ -915,27 +1039,28 @@ void kernel_trail_backtrack(kernel_checkpoint_t c)
       case GIVEN:
         break;
       case VOLATILE:
-        vol_remove(block(addr));
+        vol_remove((uintptr_t)addr);
         break;
       case UNVOLATILE:
-        vol_add(block(addr));
+        vol_add((uintptr_t)addr);
         break;
     }
   }
-  /* the blocks of the arena allocated since: none is on a free list now */
-  for (char *a = marks_arena[c]; a < arena_top;) {
-    size_t i = granules[(a - arena) >> GRANULE_BITS];
-    if (regions[i].start != (uintptr_t)a || !regions[i].live) fail("inconsistent arena");
-    a = (char *)regions[i].end;
-    remove_region(i);
-  }
+  /* the blocks of the arena cut since are gone, and may be cut again
+     otherwise */
+  for (size_t k = 0; k < array_count; k++)
+    if (in_arena(arrays[k]->start)) {
+      arrays[k]->start = arrays[k]->end = NULL;
+      arrays[k]->stamps = NULL;
+      arrays[k]->fresh = 0;
+    }
   release_outside(c + 1);
   depth = c + 1;
   kernel_trail_suspended = marks_suspended[c];
   kernel_trail_countdown = marks_countdown[c];
   serials = marks_serials[c];
   arena_top = marks_arena[c];
-  memcpy(free_lists, &marks_free[c * CLASSES], sizeof free_lists);
+  memcpy(classes, &marks_classes[c * CLASSES], sizeof classes);
   restore_snapshot(marks_snapshot[c]);
   if (outside) outside->restore(marks_outside[c]);
   next_epoch();
@@ -959,14 +1084,132 @@ void kernel_trail_release(kernel_checkpoint_t c)
       struct deferred *d = &deferreds[trail[k].old];
       d->f(d->a[0], d->a[1], d->a[2], d->a[3]);
     }
-  /* the pages of the trail and the spill go back to the system */
-  if (trail) {
-    madvise(trail, (length * sizeof *trail + 4095) & ~(size_t)4095, MADV_DONTNEED);
-    madvise(spill, (spill_len + 4095) & ~(size_t)4095, MADV_DONTNEED);
-  }
-  length = 0;
-  spill_len = 0;
+  shrink(0, 0);
   deferred_count = 0;
+}
+
+/* Whether the word at [a] of the arena is in a block cut since checkpoint
+   [k] */
+static int fresh_since(uintptr_t a, size_t k)
+{
+  if (a >= (uintptr_t)marks_arena[k]) return 1;
+  unsigned c = slabs[(a - (uintptr_t)arena) >> SLAB_BITS] & 255;
+  const struct cls *m = &marks_classes[k * CLASSES + c];
+  return a >= (uintptr_t)m->bump && a < (uintptr_t)m->end;
+}
+
+/* The words logged by a segment of the trail, while dropping a
+   checkpoint: those of the arena in a bitmap, the other entries by
+   address and length */
+static uint64_t *seen_bits;
+static struct { uintptr_t a; size_t n; } *seen;
+static size_t seen_cap;
+
+static size_t seen_slot(uintptr_t a, size_t n)
+{
+  size_t h = page_hash(a ^ n << 56, seen_cap);
+  while (seen[h].a && (seen[h].a != a || seen[h].n != n)) h = (h + 1) & (seen_cap - 1);
+  return h;
+}
+
+static void entry_span(const struct entry *e, uintptr_t *a, size_t *n)
+{
+  *a = (uintptr_t)E_ADDR(e);
+  if (E_KIND(e) == RANGE) memcpy(n, spill + e->old, sizeof *n);
+  else *n = E_LEN(e);
+}
+
+/* Mark (1), test (0), or unmark (-1) the words of [e] */
+static int seen_words(const struct entry *e, int op)
+{
+  uintptr_t a;
+  size_t n;
+  entry_span(e, &a, &n);
+  if (in_arena((void *)a)) {
+    for (size_t w = (a - (uintptr_t)arena) >> 3; w <= (a + n - 1 - (uintptr_t)arena) >> 3; w++) {
+      uint64_t bit = (uint64_t)1 << (w & 63);
+      if (op > 0) seen_bits[w >> 6] |= bit;
+      else if (op < 0) seen_bits[w >> 6] &= ~bit;
+      else if (!(seen_bits[w >> 6] & bit)) return 0;
+    }
+    return 1;
+  }
+  if (E_KIND(e) != WORD) return 0;
+  size_t h = seen_slot(a, n);
+  if (op > 0) seen[h].a = a, seen[h].n = n;
+  return seen[h].a != 0;
+}
+
+void kernel_trail_drop(kernel_checkpoint_t c)
+{
+  if (c >= depth) return;
+  if (c + 1 == depth && c == 0) {
+    kernel_trail_release(0);
+    return;
+  }
+  size_t from = marks[c], to = c + 1 < depth ? marks[c + 1] : length, w = from;
+  if (!seen_bits) seen_bits = reserve(ARENA_SIZE >> 6);
+  /* the words of the previous segment, whose older contents are kept */
+  size_t prev = c > 0 ? marks[c - 1] : 0;
+  if (c > 0) {
+    seen_cap = 64;
+    while (seen_cap < 2 * (from - prev)) seen_cap *= 2;
+    seen = calloc(seen_cap, sizeof *seen);
+    if (!seen) fail("out of memory");
+    for (size_t k = prev; k < from; k++)
+      if (E_KIND(&trail[k]) == WORD || E_KIND(&trail[k]) == RANGE) seen_words(&trail[k], 1);
+  }
+  /* the entries of segment [c] still needed for a backtrack to [c - 1]:
+     not for blocks cut since, nor for words logged before; none for
+     the first checkpoint, but the frees and the deferred calls, made
+     when no checkpoint is live */
+  size_t spill_w = SIZE_MAX, next = c + 1;
+  for (size_t r = from; r < length; r++) {
+    struct entry e = trail[r];
+    enum kind kind = E_KIND(&e);
+    int keep = 1;
+    if (r < to) {
+      if (c == 0) keep = kind == FREE || kind == DEFER;
+      else if (kind == WORD || kind == RANGE) {
+        uintptr_t a = (uintptr_t)E_ADDR(&e);
+        keep = !(in_arena((void *)a) && fresh_since(a, c - 1)) && !seen_words(&e, 0);
+      }
+    }
+    if (kind == RANGE && spill_w == SIZE_MAX) spill_w = e.old;
+    if (!keep) continue;
+    if (kind == RANGE) {
+      size_t n;
+      memcpy(&n, spill + e.old, sizeof n);
+      memmove(spill + spill_w, spill + e.old, sizeof n + n);
+      e.old = spill_w;
+      spill_w += sizeof n + n;
+    }
+    /* the marks of the later checkpoints follow their entries (all kept) */
+    while (next < depth && marks[next] == r) marks[next++] = w;
+    trail[w++] = e;
+  }
+  while (next < depth) marks[next++] = w;
+  shrink(w, spill_w != SIZE_MAX ? spill_w : spill_len);
+  if (c > 0) {
+    for (size_t k = prev; k < from; k++)
+      if (E_KIND(&trail[k]) == WORD || E_KIND(&trail[k]) == RANGE) seen_words(&trail[k], -1);
+    free(seen);
+    seen = NULL;
+  }
+  free_snapshot(marks_snapshot[c]);
+  if (outside) outside->release(marks_outside[c]);
+#define DROP(m, n) memmove(&(m)[c * (n)], &(m)[(c + 1) * (n)], (depth - c - 1) * (n) * sizeof *(m))
+  DROP(marks, 1);
+  DROP(marks_suspended, 1);
+  DROP(marks_countdown, 1);
+  DROP(marks_serials, 1);
+  DROP(marks_arena, 1);
+  DROP(marks_classes, CLASSES);
+  DROP(marks_snapshot, 1);
+  DROP(marks_outside, 1);
+  DROP(marks_stacks, stack_count);
+#undef DROP
+  depth--;
 }
 
 size_t kernel_trail_depth(void) { return depth; }
@@ -1050,8 +1293,10 @@ int kernel_trail_is_suspended(void) { return kernel_trail_suspended; }
 
 /* A hash of the contents of the kernel memory, independent of the
    addresses of its regions, the same in replays: the regions are taken in
-   the order of their serials, and the words that point into a region are
-   replaced by its serial and their offset in it. The other words between
+   the order of their serials, then the live blocks of the arena, whose
+   addresses are the same in replays, in their order; the words that point
+   into a region or a block are replaced by its serial or its offset in the
+   arena, and their offset in it. The other words between
    the lowest and the highest memory mapping of the user space are taken
    as pointers to the objects of the outside, and ignored: whether they
    are mapped depends on the history of the outside, which a backtrack
@@ -1080,76 +1325,126 @@ static int by_serial(const void *a, const void *b)
   return x < y ? -1 : x > y;
 }
 
+/* The blocks of the arena that were cut, in the order of their
+   addresses: calls [f] on each, free or not */
+static void each_block(void (*f)(uintptr_t b, uintptr_t e, void *env), void *env)
+{
+  size_t top = (size_t)(arena_top - arena) >> SLAB_BITS;
+  for (size_t s = 0; s < top;) {
+    unsigned c = slabs[s] & 255;
+    size_t size = class_size(c);
+    uintptr_t base = (uintptr_t)arena + (s << SLAB_BITS);
+    if (size > LARGE) {
+      f(base, base + size, env);
+      s += (size + SLAB - 1) >> SLAB_BITS;
+      continue;
+    }
+    uintptr_t lim = base + SLAB / size * size;
+    if ((uintptr_t)classes[c].bump >= base && (uintptr_t)classes[c].bump < base + SLAB)
+      lim = (uintptr_t)classes[c].bump;
+    for (uintptr_t b = base; b + size <= lim; b += size) f(b, b + size, env);
+    s++;
+  }
+}
+
+/* The identity of the target of a pointer [w] into the memory of the
+   kernel, the same in the replays, and its offset there */
+static int target(uintptr_t w, uint64_t *id, uint64_t *off)
+{
+  uintptr_t b, e;
+  unsigned c;
+  if (in_arena((void *)w)) {
+    if (!arena_block(w, &b, &e, &c)) return 0;
+    *id = (uint64_t)1 << 63 | (b - (uintptr_t)arena), *off = w - b;
+    return 1;
+  }
+  size_t i = find(w);
+  if (i == SIZE_MAX) return 0;
+  *id = regions[i].serial, *off = w - regions[i].start;
+  return 1;
+}
+
+struct hashing { uint64_t h; uintptr_t lo, hi; FILE *out; };
+
+#define MIX(h, x) (h = (h ^ (uint64_t)(x)) * 1099511628211ull, h ^= h >> 29)
+
+static void hash_block(struct hashing *z, uintptr_t start, uintptr_t end, uint64_t id)
+{
+  const unsigned char *p = (const unsigned char *)start;
+  size_t len = end - start;
+  uint64_t h = 1469598103934665603ull, tid, off;
+  MIX(h, len);
+  /* the dead elements of the stacks are skipped */
+  for (size_t s = 0; s < stack_count; s++) {
+    uintptr_t v = (uintptr_t)*stacks[s].var, dead = stack_dead(&stacks[s]);
+    if (start <= v && v < end && dead < end)
+      len = dead > start ? dead - start : 0;
+  }
+  size_t j = 0;
+  for (; j + 8 <= len; j += 8) {
+    uint64_t w;
+    memcpy(&w, p + j, 8);
+    if (w < z->lo || w >= z->hi)
+      MIX(h, w);
+    else if (target(w, &tid, &off)) {
+      MIX(h, 0x9e3779b97f4a7c15ull ^ tid);
+      MIX(h, off);
+    } else
+      MIX(h, 0x7f4a7c159e3779b9ull);
+  }
+  for (; j < len; j++)
+    MIX(h, p[j]);
+  MIX(z->h, h);
+  if (z->out) {
+    fprintf(z->out, "%llu %#lx %zu %016llx", (unsigned long long)id, (unsigned long)start,
+            (size_t)(end - start), (unsigned long long)h);
+    /* the targets of the words of the small regions */
+    for (size_t j = 0; len <= 64 && j + 8 <= len; j += 8) {
+      uint64_t w;
+      memcpy(&w, p + j, 8);
+      if (w < z->lo || w >= z->hi)
+        fprintf(z->out, " %llx", (unsigned long long)w);
+      else if (target(w, &tid, &off))
+        fprintf(z->out, " ->%llu+%llu", (unsigned long long)tid, (unsigned long long)off);
+      else
+        fprintf(z->out, " ->foreign");
+    }
+    fputc('\n', z->out);
+  }
+}
+
+static void hash_arena_block(uintptr_t b, uintptr_t e, void *env)
+{
+  if (!(get_bits(b) & FREED))
+    hash_block(env, b, e, (uint64_t)1 << 63 | (b - (uintptr_t)arena));
+}
+
+/* The regions in the order of their serials, then the live blocks of the
+   arena in the order of their addresses */
 static unsigned long long hash_regions(FILE *out)
 {
   size_t *ids = malloc((region_count + 1) * sizeof *ids), n = 0;
   if (!ids) fail("out of memory");
-  uintptr_t lo = UINTPTR_MAX, hi = 0;
+  struct hashing z = { 1469598103934665603ull, UINTPTR_MAX, 0, out };
   for (size_t i = 0; i < region_count; i++)
     if (regions[i].live) {
-      /* the freed blocks are still the targets of dangling pointers */
-      if (regions[i].start < lo) lo = regions[i].start;
-      if (regions[i].end > hi) hi = regions[i].end;
+      if (regions[i].start < z.lo) z.lo = regions[i].start;
+      if (regions[i].end > z.hi) z.hi = regions[i].end;
       if (!regions[i].freed && !regions[i].transient) ids[n++] = i;
     }
-  qsort(ids, n, sizeof *ids, by_serial);
-  address_span(&lo, &hi);
-  uint64_t h = 1469598103934665603ull;
-#define MIX(x) (h = (h ^ (uint64_t)(x)) * 1099511628211ull, h ^= h >> 29)
-  for (size_t k = 0; k < n; k++) {
-    const struct region *r = &regions[ids[k]];
-    const unsigned char *p = (const unsigned char *)r->start;
-    size_t len = r->end - r->start;
-    uint64_t outer = h;
-    h = 1469598103934665603ull;
-    MIX(len);
-    /* the dead elements of the stacks are skipped */
-    for (size_t s = 0; s < stack_count; s++) {
-      uintptr_t v = (uintptr_t)*stacks[s].var, dead = stack_dead(&stacks[s]);
-      if (r->start <= v && v < r->end && dead < r->end)
-        len = dead > r->start ? dead - r->start : 0;
-    }
-    size_t j = 0;
-    for (; j + 8 <= len; j += 8) {
-      uint64_t w;
-      memcpy(&w, p + j, 8);
-      size_t i;
-      if (w < lo || w >= hi)
-        MIX(w);
-      else if ((i = find(w)) != SIZE_MAX) {
-        MIX(0x9e3779b97f4a7c15ull ^ regions[i].serial);
-        MIX(w - regions[i].start);
-      } else
-        MIX(0x7f4a7c159e3779b9ull);
-    }
-    for (; j < len; j++)
-      MIX(p[j]);
-    uint64_t rh = h;
-    h = outer;
-    MIX(rh);
-    if (out) {
-      fprintf(out, "%llu %#lx %zu %016llx", (unsigned long long)r->serial,
-              (unsigned long)r->start, (size_t)(r->end - r->start), (unsigned long long)rh);
-      /* the targets of the words of the small regions */
-      for (size_t j = 0; len <= 64 && j + 8 <= len; j += 8) {
-        uint64_t w;
-        memcpy(&w, p + j, 8);
-        size_t i;
-        if (w < lo || w >= hi)
-          fprintf(out, " %llx", (unsigned long long)w);
-        else if ((i = find(w)) != SIZE_MAX)
-          fprintf(out, " ->%llu+%llu", (unsigned long long)regions[i].serial,
-                  (unsigned long long)(w - regions[i].start));
-        else
-          fprintf(out, " ->foreign");
-      }
-      fputc('\n', out);
-    }
+  if (arena && arena_top > arena) {
+    if ((uintptr_t)arena < z.lo) z.lo = (uintptr_t)arena;
+    if ((uintptr_t)arena_top > z.hi) z.hi = (uintptr_t)arena_top;
   }
-#undef MIX
+  qsort(ids, n, sizeof *ids, by_serial);
+  address_span(&z.lo, &z.hi);
+  for (size_t k = 0; k < n; k++)
+    hash_block(&z, regions[ids[k]].start, regions[ids[k]].end, regions[ids[k]].serial);
+  if (arena) each_block(hash_arena_block, &z);
   free(ids);
-  return h;
+  return z.h;
 }
+#undef MIX
 
 unsigned long long kernel_trail_hash(void) { return hash_regions(NULL); }
 
@@ -1168,41 +1463,46 @@ static size_t resident(const void *p, size_t n)
   return r * ps;
 }
 
+struct counts { size_t live, freed, live_n, freed_n; };
+
+static void count_block(uintptr_t b, uintptr_t e, void *env)
+{
+  struct counts *n = env;
+  if (get_bits(b) & FREED) n->freed += e - b, n->freed_n++;
+  else n->live += e - b, n->live_n++;
+}
+
 void kernel_trail_stats(FILE *out)
 {
   const double M = 1 << 20;
-  size_t used = arena_top - arena, live = 0, freed = 0, live_n = 0, freed_n = 0, other = 0;
-  for (size_t i = 0; i < region_count; i++) {
-    struct region *r = &regions[i];
-    if (!r->live) continue;
-    size_t n = r->end - r->start;
-    if (!in_arena((void *)r->start)) other += n;
-    else if (r->freed) freed += n, freed_n++;
-    else live += n, live_n++;
-  }
+  size_t used = arena_top - arena, other = 0;
+  struct counts n = { 0 };
+  if (arena) each_block(count_block, &n);
+  for (size_t i = 0; i < region_count; i++)
+    if (regions[i].live) other += regions[i].end - regions[i].start;
   size_t free_listed = 0;
-  for (int c = 0; c < CLASSES; c++) free_listed += free_lists[c].n;
+  for (int c = 0; c < CLASSES; c++) free_listed += classes[c].n;
   size_t kinds[16] = { 0 };
   for (size_t k = 0; k < length; k++) kinds[E_KIND(&trail[k])]++;
   static const char *names[] = { "WORD", "RANGE", "ALLOC", "FREE", "GIVEN", "DEFER",
-                                 "META", "VOLATILE", "UNVOLATILE" };
+                                 "VOLATILE", "UNVOLATILE" };
   size_t page_ids = 0;
   for (size_t k = 0; k < page_cap; k++) page_ids += pages && pages[k].ids ? pages[k].cap : 0;
   fprintf(out, "arena: %.1f MB used (resident %.1f), %zu live blocks %.1f MB, %zu free %.1f MB"
-          " (%zu on the free lists)\n", used / M, resident(arena, used) / M, live_n, live / M,
-          freed_n, freed / M, free_listed);
-  fprintf(out, "regions: %zu ids (cap %zu) x %zu B = %.1f MB; other regions %.1f MB\n",
+          " (%zu on the free lists)\n", used / M, resident(arena, used) / M, n.live_n, n.live / M,
+          n.freed_n, n.freed / M, free_listed);
+  fprintf(out, "regions: %zu ids (cap %zu) x %zu B = %.1f MB, of %.1f MB; elements: %zu blocks\n",
           region_count, region_cap, sizeof(struct region), region_cap * sizeof(struct region) / M,
-          other / M);
-  fprintf(out, "granules: resident %.1f MB; shadow: resident %.1f MB; pages: %zu x %zu B + %.1f MB of ids\n",
-          resident(granules, (used >> GRANULE_BITS) * sizeof *granules) / M,
-          resident(kernel_trail_shadow, (used >> 3) * sizeof *kernel_trail_shadow) / M,
+          other / M, elt_count);
+  fprintf(out, "shadow: resident %.1f MB; state bits: resident %.1f MB; pages: %zu x %zu B + %.1f MB of ids\n",
+          arena ? resident(kernel_trail_shadow, (used >> 3) * sizeof *kernel_trail_shadow) / M : 0.0,
+          arena ? (resident(bits, used >> 6) + resident(bit_stamps, used >> 7)) / M : 0.0,
           page_cap, sizeof(struct page), page_ids * 4 / M);
   fprintf(out, "trail: %zu entries x %zu B = %.1f MB (resident %.1f); spill %.1f MB (resident %.1f)\n",
           length, sizeof(struct entry), length * sizeof(struct entry) / M,
           trail ? resident(trail, length * sizeof *trail) / M : 0.0, spill_len / M,
           spill ? resident(spill, spill_len) / M : 0.0);
-  for (int k = 0; k < 9; k++)
+  for (int k = 0; k < 8; k++)
     if (kinds[k]) fprintf(out, "  %-10s %zu\n", names[k], kinds[k]);
   fprintf(out, "checkpoints: %zu, snapshots %.1f MB; volatile blocks: %zu, %.1f MB\n",
           depth, snapshot_bytes / M, vol_count, vol_bytes / M);
@@ -1226,12 +1526,11 @@ void *kernel_trail_calloc(size_t k, size_t n)
 void kernel_trail_free(void *p)
 {
   if (!p) return;
-  size_t i = block(p);
   if (in_arena(p)) {
-    if (i == SIZE_MAX || regions[i].freed) fail("free of a block of the arena not allocated");
-    arena_free(p, i);
+    arena_free(p);
     return;
   }
+  size_t i = block(p);
   if (depth > 0) {
     if (i != SIZE_MAX) regions[i].freed = 1;
     push(FREE, p, 0);
@@ -1244,9 +1543,16 @@ void kernel_trail_free(void *p)
 void *kernel_trail_realloc(void *p, size_t n)
 {
   if (!p) return kernel_trail_malloc(n);
-  size_t i = block(p);
-  /* a block of the outside, from the C library's allocator */
-  size_t old = i == SIZE_MAX ? malloc_usable_size(p) : regions[i].end - regions[i].start;
+  uintptr_t b, e;
+  unsigned c;
+  size_t i = in_arena(p) ? SIZE_MAX : block(p), old;
+  if (in_arena(p)) {
+    if (!arena_block((uintptr_t)p, &b, &e, &c) || b != (uintptr_t)p)
+      fail("realloc of a block of the arena not allocated");
+    old = e - b;
+  } else
+    /* a block of the outside, from the C library's allocator */
+    old = i == SIZE_MAX ? malloc_usable_size(p) : regions[i].end - regions[i].start;
   size_t size;
   if (in_arena(p) && size_class(n, &size) == size_class(old, &size))
     return p;
@@ -1276,18 +1582,20 @@ void kernel_trail_defer(kernel_trail_thunk f, unsigned long a0, unsigned long a1
 
 void *kernel_trail_give(void *p)
 {
-  size_t i = p ? block(p) : SIZE_MAX;
-  if (i == SIZE_MAX) return p;
-  if (in_arena(p)) {
+  if (!p) return p;
+  uintptr_t b, e;
+  unsigned c;
+  if (in_arena(p) && arena_block((uintptr_t)p, &b, &e, &c)) {
     /* the outside frees it with the C library: it gets a copy */
-    size_t n = regions[i].end - regions[i].start;
+    size_t n = e - b;
     void *q = malloc(n ? n : 1);
     if (!q) fail("out of memory");
     memcpy(q, p, n);
     kernel_trail_free(p);
     return q;
   }
-  remove_region(i);
+  size_t i = block(p);
+  if (i != SIZE_MAX) remove_region(i);
   return p;
 }
 

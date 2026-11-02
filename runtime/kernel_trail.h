@@ -26,6 +26,12 @@ void kernel_trail_backtrack(kernel_checkpoint_t c);
 /* Release checkpoint [c] and the ones taken after it */
 void kernel_trail_release(kernel_checkpoint_t c);
 
+/* Drop checkpoint [c] alone: a backtrack to the one before it undoes what
+   followed [c] too. Its trail entries are merged into those of the one
+   before, without the entries that it no longer needs. The checkpoints
+   after it are renumbered: [c + 1] becomes [c] */
+void kernel_trail_drop(kernel_checkpoint_t c);
+
 /* Number of live checkpoints */
 size_t kernel_trail_depth(void);
 
@@ -70,8 +76,9 @@ void kernel_trail_attach(const struct kernel_trail_outside *o);
 
 /* A hash of the memory of the kernel, to check backtracking */
 unsigned long long kernel_trail_hash(void);
-/* The regions of the kernel, one per line: serial, address, length and a
-   hash of the contents */
+/* The regions of the kernel, then the live blocks of the arena, one per
+   line: serial (for a block, 2^63 plus its offset in the arena), address,
+   length and a hash of the contents */
 void kernel_trail_dump(FILE *out);
 
 /* The memory of the runtime: the arena, its maps, the trail, the
@@ -123,10 +130,6 @@ void *kernel_trail_store_elt(void *p, size_t n, void *cache, size_t elt);
 typedef void (*kernel_trail_thunk)(unsigned long, unsigned long, unsigned long, unsigned long);
 void kernel_trail_defer(kernel_trail_thunk f, unsigned long a0, unsigned long a1,
                         unsigned long a2, unsigned long a3);
-/* The block of the arena containing [p] is volatile until freed: copied
-   whole at each checkpoint instead of logging its stores, which the kernel
-   may leave unlogged (annotation [untracked]) */
-void kernel_trail_volatile(void *p);
 /* The block of the arena containing [p] is volatile until freed: copied
    whole at each checkpoint instead of logging its stores, which the kernel
    may leave unlogged (annotation [untracked]) */
