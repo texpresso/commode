@@ -74,6 +74,9 @@ unsigned long long kernel_trail_hash(void);
    hash of the contents */
 void kernel_trail_dump(FILE *out);
 
+/* The memory of the runtime: the arena, its maps, the trail, the
+   snapshots */
+void kernel_trail_stats(FILE *out);
 /* Statistics: entries in the trail, and words logged since the start */
 size_t kernel_trail_length(void);
 size_t kernel_trail_logged(void);

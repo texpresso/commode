@@ -53,8 +53,8 @@ leaves as they are.
   $ for f in out/kernel.c entries.c prims.c $R/kernel_trail.c driver.c; do gcc -std=gnu11 -Wall -Werror -fno-stack-protector -I $R -I . -c $f -o $(basename $f .c).o || exit 1; done
   $ gcc kernel.o entries.o prims.o kernel_trail.o driver.o -o run && ./run
   released object 0
-  fresh blocks: sum 32, 8 entries
-  after stores: sum 191, 13 entries
+  fresh blocks: sum 32, 4 entries
+  after stores: sum 191, 9 entries
   after grow: sum 198
   backtracked: sum 32 (was 32), same state 1, last 3
   dropped 1
