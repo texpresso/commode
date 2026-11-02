@@ -32,6 +32,12 @@ void kernel_trail_release(kernel_checkpoint_t c);
    after it are renumbered: [c + 1] becomes [c] */
 void kernel_trail_drop(kernel_checkpoint_t c);
 
+/* Called when the trail drops checkpoints itself, to take a new one: the
+   live checkpoints are limited by the generations of its stamps (see
+   KERNEL_TRAIL_GEN_BITS), and older ones are then packed, dropped as by
+   kernel_trail_drop, once for each, in order (the first is kept) */
+void kernel_trail_on_drop(void (*f)(kernel_checkpoint_t c));
+
 /* Number of live checkpoints */
 size_t kernel_trail_depth(void);
 
@@ -103,6 +109,20 @@ void kernel_trail_region_snapshot(void *p, size_t n);
 void kernel_trail_region_transient(void *p, size_t n);
 /* The epoch of the stamps while a checkpoint is live, 0 otherwise */
 extern unsigned int kernel_trail_live_epoch;
+/* The generation of the stamps of the arena while a checkpoint is live, 0
+   otherwise; their width, 8 or 16 bits, the same for the runtime and the
+   transformed kernel, bounds the live checkpoints */
+#ifndef KERNEL_TRAIL_GEN_BITS
+#define KERNEL_TRAIL_GEN_BITS 8
+#endif
+#if KERNEL_TRAIL_GEN_BITS == 8
+typedef unsigned char kernel_trail_gen_t;
+#elif KERNEL_TRAIL_GEN_BITS == 16
+typedef unsigned short kernel_trail_gen_t;
+#else
+#error "KERNEL_TRAIL_GEN_BITS is 8 or 16"
+#endif
+extern kernel_trail_gen_t kernel_trail_live_gen;
 /* Set when a stop is requested: the kernel then calls kernel_trail_poll */
 extern _Atomic int kernel_trail_stopping;
 void kernel_trail_poll(void);

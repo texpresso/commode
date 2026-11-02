@@ -6,7 +6,8 @@
    the region, unless they were already logged since the last checkpoint:
    each word has a stamp, the epoch of its last logging, and a checkpoint or
    a backtrack starts a new epoch. Stores elsewhere (the stack, memory of the
-   primitives) are not logged.
+   primitives) are not logged. The stamps of the arena, the bulk of them,
+   are narrower generations instead (see Generations).
 
    The transformed kernel gives the variable a store is part of, when it
    knows it, with the stamps of its words: no lookup is needed.
@@ -55,8 +56,7 @@ static void *xrealloc(void *p, size_t n)
 
 struct region {
   uintptr_t start, end;
-  /* stamps of the words, allocated at the first logging; in the shadow
-     of the arena for its blocks */
+  /* stamps of the words, allocated at the first logging */
   uint32_t *stamps;
   int heap, live;
   /* whether the stamps belong to the runtime */
@@ -92,7 +92,7 @@ static char *arena, *arena_top;
 /* The stamps of the words of the arena, at a fixed offset: the fast path
    of the transformed kernel checks them inline (kernel_trail_log) */
 char *kernel_trail_arena;
-uint32_t *kernel_trail_shadow;
+kernel_trail_gen_t *kernel_trail_shadow;
 /* The span of the main C stack, where no region lies: the fast path skips
    the stores there, as to the out-parameters of the kernel's functions */
 char *kernel_trail_stack_lo;
@@ -259,7 +259,10 @@ static size_t block(void *p)
 /* DEFER: a call to a primitive, made when no checkpoint is live */
 /* RANGE: the old contents of several words, at offset [old] of the spill;
    VOLATILE, UNVOLATILE: a block becomes, or stops being, volatile */
-enum kind { WORD, RANGE, ALLOC, FREE, GIVEN, DEFER, VOLATILE, UNVOLATILE };
+/* LINK: the link of a free block reused while its contents were dead,
+   the rest of it stamped without logging: the backtrack also clears its
+   stamps, and its length is the class of the block */
+enum kind { WORD, RANGE, ALLOC, FREE, GIVEN, DEFER, VOLATILE, UNVOLATILE, LINK };
 
 /* An entry: its address, below 2^48, its kind and its length (below
    2^12, that of a RANGE is in the spill) packed in [head] */
@@ -301,11 +304,39 @@ static uint32_t epoch = 1;
    paths of the transformed kernel */
 unsigned int kernel_trail_live_epoch;
 
+/* UINT32_MAX marks the words while checkpoints are dropped */
 static void next_epoch(void)
 {
-  if (++epoch == 0) epoch = 1;
+  if (++epoch == UINT32_MAX) epoch = 1;
   kernel_trail_live_epoch = epoch;
 }
+
+/* Generations
+
+   The stamps of the arena are generations, narrow: a checkpoint starts a
+   new one, and a backtrack goes back to the one that followed its
+   checkpoint, [marks_gen]. A stamp then means a logging since the
+   checkpoint of its generation, wherever it was stamped: so that the
+   stamps of the undone generations are not taken for loggings of the new
+   ones, the backtrack clears those that it undoes, and the blocks cut since
+   the checkpoint are stamped whole when they are cut again; the stamps
+   without logging are those of the blocks cut since the last checkpoint,
+   of the volatile blocks, stamped again by the backtrack, and of the dead
+   blocks reused (LINK). A smaller stamp is always safe: the word is logged
+   again.
+
+   When the generations run out, they are renumbered after the live
+   checkpoints, the stamps in one pass through the shadow; when the live
+   checkpoints themselves would run out, the older ones are packed first
+   (see pack). The last generation, GEN_SEEN, marks the words while
+   checkpoints are dropped. */
+#define GEN_SEEN ((kernel_trail_gen_t)-1)
+#define GEN_LAST (GEN_SEEN - 1)
+static kernel_trail_gen_t gen;
+static kernel_trail_gen_t *marks_gen;
+kernel_trail_gen_t kernel_trail_live_gen;
+/* the renumberings and the packings, for the statistics */
+static size_t renumbered, packed;
 static int registered;
 
 static void *reserve(size_t n)
@@ -352,8 +383,22 @@ static void push_range(void *addr, size_t len)
 static struct deferred { kernel_trail_thunk f; unsigned long a[4]; } *deferreds;
 static size_t deferred_count, deferred_cap;
 
-/* Log the words of [p, p + n) in region [r], of words stamped by [stamps] */
-static void log_words(uintptr_t a, size_t n, uintptr_t start, uintptr_t end, uint32_t *stamps)
+/* The stamps, of [width] bytes: the epochs, 4, or the generations */
+static inline __attribute__((always_inline)) uint32_t stamp_get(const void *stamps, size_t k, size_t width)
+{
+  return width == 4 ? ((const uint32_t *)stamps)[k] : ((const kernel_trail_gen_t *)stamps)[k];
+}
+
+static inline __attribute__((always_inline)) void stamp_set(void *stamps, size_t k, size_t width, uint32_t v)
+{
+  if (width == 4) ((uint32_t *)stamps)[k] = v;
+  else ((kernel_trail_gen_t *)stamps)[k] = (kernel_trail_gen_t)v;
+}
+
+/* Log the words of [p, p + n) in the region [start, end), of words stamped
+   by [stamps] with [current] */
+static inline __attribute__((always_inline)) void log_stamped(uintptr_t a, size_t n, uintptr_t start, uintptr_t end,
+                                                              void *stamps, size_t width, uint32_t current)
 {
   if (a < start) {
     n = a + n > start ? a + n - start : 0;
@@ -363,13 +408,13 @@ static void log_words(uintptr_t a, size_t n, uintptr_t start, uintptr_t end, uin
   if (to_ <= a) return;
   uintptr_t base = start >> 3, last = (to_ - 1) >> 3;
   for (uintptr_t w = a >> 3; w <= last;) {
-    if (stamps[w - base] == epoch) {
+    if (stamp_get(stamps, w - base, width) == current) {
       w++;
       continue;
     }
     /* a run of words not logged yet, in one entry */
     uintptr_t r = w;
-    while (r <= last && stamps[r - base] != epoch) stamps[r++ - base] = epoch;
+    while (r <= last && stamp_get(stamps, r - base, width) != current) stamp_set(stamps, r++ - base, width, current);
     uintptr_t from = w << 3 > start ? w << 3 : start;
     uintptr_t to = r << 3 < end ? r << 3 : end;
     if (r - w == 1) push(WORD, (void *)from, (uint32_t)(to - from));
@@ -379,11 +424,24 @@ static void log_words(uintptr_t a, size_t n, uintptr_t start, uintptr_t end, uin
   }
 }
 
-/* Stamp the words of [p, p + n) in a region new since the last checkpoint */
-static void fresh_words(uintptr_t a, size_t n, uintptr_t start, uintptr_t end, uint32_t *stamps)
+/* in a region outside the arena, stamped with the epoch */
+static void log_words(uintptr_t a, size_t n, uintptr_t start, uintptr_t end, uint32_t *stamps)
+{
+  log_stamped(a, n, start, end, stamps, 4, epoch);
+}
+
+/* in a block of the arena, stamped with the generation */
+static void log_arena(uintptr_t a, size_t n, uintptr_t start, uintptr_t end, kernel_trail_gen_t *stamps)
+{
+  log_stamped(a, n, start, end, stamps, sizeof *stamps, gen);
+}
+
+/* Stamp the words of [p, p + n) in a block of the arena, new since the
+   last checkpoint or dead at it */
+static void fresh_words(uintptr_t a, size_t n, uintptr_t start, uintptr_t end, kernel_trail_gen_t *stamps)
 {
   uintptr_t from = a > start ? a : start, to = a + n < end ? a + n : end;
-  for (uintptr_t w = from >> 3; w < (to + 7) >> 3; w++) stamps[w - (start >> 3)] = epoch;
+  for (uintptr_t w = from >> 3; w < (to + 7) >> 3; w++) stamps[w - (start >> 3)] = gen;
 }
 
 static uint32_t *word_stamps(struct region *r)
@@ -451,9 +509,17 @@ static int is_vol(uintptr_t b)
   return (int)(vol_bits[g >> 6] >> (g & 63)) & 1;
 }
 
-static uint32_t *shadow_of(uintptr_t b)
+static kernel_trail_gen_t *shadow_of(uintptr_t b)
 {
   return &kernel_trail_shadow[(b - (uintptr_t)arena) >> 3];
+}
+
+/* Stamp the [n] bytes at [b] in the arena with [g] */
+static void fill_gens(uintptr_t b, size_t n, kernel_trail_gen_t g)
+{
+  kernel_trail_gen_t *st = shadow_of(b);
+  if (sizeof *st == 1) memset(st, g, n >> 3);
+  else for (size_t w = 0; w < n >> 3; w++) st[w] = g;
 }
 
 /* The block of the arena containing [a], cut from its slab: its start
@@ -494,7 +560,7 @@ void *kernel_trail_store(void *p, size_t n)
     if (e - b <= SMALL_BLOCK) a = b, n = e - b;
     /* new since the last checkpoint: stamped, for the fast path */
     if (arena_fresh(b, c)) fresh_words(a, n, b, e, shadow_of(b));
-    else log_words(a, n, b, e, shadow_of(b));
+    else log_arena(a, n, b, e, shadow_of(b));
     return p;
   }
   size_t i = find(a);
@@ -582,7 +648,7 @@ void *kernel_trail_store_elt(void *p, size_t n, void *cache, size_t elt)
   if (depth == 0 || n == 0) return p;
   struct kernel_trail_array *a = cache;
   uintptr_t start, end;
-  uint32_t *stamps;
+  uint32_t *stamps = NULL;
   size_t *r_elt;
   uint32_t **elt_stamps;
   int is_fresh;
@@ -592,10 +658,10 @@ void *kernel_trail_store_elt(void *p, size_t n, void *cache, size_t elt)
     struct elts *x = elts_of(start);
     /* a block cut again, after a backtrack */
     if (x->end != end) {
-      if (x->stamps != shadow_of(start)) free(x->stamps);
+      free(x->stamps);
       x->end = end, x->elt = 0, x->stamps = NULL;
     }
-    stamps = shadow_of(start), r_elt = &x->elt, elt_stamps = &x->stamps;
+    r_elt = &x->elt, elt_stamps = &x->stamps;
     is_fresh = arena_fresh(start, cl);
   } else {
     size_t i = find((uintptr_t)p);
@@ -606,7 +672,9 @@ void *kernel_trail_store_elt(void *p, size_t n, void *cache, size_t elt)
   }
   if (*r_elt == 0) {
     *r_elt = elt;
-    *elt_stamps = elt == 8 && start % 8 == 0 ? stamps
+    /* the stamps of the words for 8-byte elements, but in the arena,
+       whose stamps are generations */
+    *elt_stamps = elt == 8 && start % 8 == 0 && stamps ? stamps
       : calloc((end - start + elt - 1) / elt, sizeof **elt_stamps);
     if (!*elt_stamps) fail("out of memory");
   } else if (*r_elt != elt)
@@ -632,8 +700,10 @@ void *kernel_trail_store_elt(void *p, size_t n, void *cache, size_t elt)
   for (size_t k = (c - start) / elt; k <= (c + n - 1 - start) / elt; k++)
     if ((*elt_stamps)[k] != epoch) {
       /* the whole element, with the words already logged skipped */
-      if (start + k * elt < dead)
-        log_words(start + k * elt, elt, start, end, stamps);
+      if (start + k * elt < dead) {
+        if (stamps) log_words(start + k * elt, elt, start, end, stamps);
+        else log_arena(start + k * elt, elt, start, end, shadow_of(start));
+      }
       (*elt_stamps)[k] = epoch;
     }
   return p;
@@ -736,7 +806,7 @@ void kernel_trail_volatile(void *p)
   if (is_vol(b)) return;
   if (depth > 0) {
     /* its contents at the last checkpoint, if it existed */
-    if (!arena_fresh(b, c)) log_words(b, e - b, b, e, shadow_of(b));
+    if (!arena_fresh(b, c)) log_arena(b, e - b, b, e, shadow_of(b));
     fresh_words(b, e - b, b, e, shadow_of(b));
     push(VOLATILE, (void *)b, 0);
   }
@@ -898,6 +968,15 @@ static char *cut(unsigned c, size_t size)
   return p;
 }
 
+/* A block cut: its stamps, of a history a backtrack undid, are cleared
+   to the generation (none before the first checkpoint) */
+static char *cut_stamped(unsigned c, size_t size)
+{
+  char *p = cut(c, size);
+  if (gen) fill_gens((uintptr_t)p, size, gen);
+  return p;
+}
+
 /* A block of the arena for [n] bytes, zeroed: a new one too, as its
    memory may hold blocks undone by a backtrack */
 static void *arena_alloc(size_t n)
@@ -915,14 +994,18 @@ static void *arena_alloc(size_t n)
     if (depth > 0) {
       is_fresh = arena_fresh(b, c);
       if (!is_fresh && (get_bits(b) & NEEDED))
-        log_words(b, size, b, b + size, shadow_of(b));
+        log_arena(b, size, b, b + size, shadow_of(b));
       else {
-        if (!is_fresh) log_words(b, sizeof(void *), b, b + size, shadow_of(b));
+        /* the link, logged even if it was, for the stamps of the rest */
+        if (!is_fresh) {
+          push(LINK, p, c);
+          trail[length - 1].old = (uint64_t)(uintptr_t)k->head;
+        }
         fresh_words(b, size, b, b + size, shadow_of(b));
       }
     }
   } else
-    p = cut(c, size);
+    p = cut_stamped(c, size);
   set_bits((uintptr_t)p, 0, is_fresh);
   memset(p, 0, size);
   return p;
@@ -941,13 +1024,13 @@ static void arena_free(void *p)
   unsigned state = FREED;
   int is_fresh = depth == 0 || arena_fresh(b, c);
   if (!is_fresh) {
-    uint32_t *st = shadow_of(b);
+    kernel_trail_gen_t *st = shadow_of(b);
     for (size_t w = 0; w < (e - b) >> 3; w++)
-      if (st[w] != epoch) {
+      if (st[w] != gen) {
         state |= NEEDED;
         break;
       }
-    log_words(b, sizeof(void *), b, e, st);
+    log_arena(b, sizeof(void *), b, e, st);
   }
   set_bits(b, state, is_fresh);
   struct cls *k = &classes[c];
@@ -972,12 +1055,21 @@ static void release_outside(size_t c)
   }
 }
 
+static void pack(void);
+static void renumber(void);
+
 kernel_checkpoint_t kernel_trail_checkpoint(void)
 {
   if (running) fail("checkpoint during a kernel call");
   if (!registered) {
     registered = 1;
     kernel_trail_register_all();
+  }
+  /* the generations run out: renumbered, after packing the checkpoints
+     if they would run out themselves */
+  if (gen >= GEN_LAST) {
+    if (depth >= GEN_LAST - GEN_LAST / 8) pack();
+    renumber();
   }
   if (depth == marks_cap) {
     marks_cap = marks_cap ? 2 * marks_cap : 64;
@@ -990,6 +1082,7 @@ kernel_checkpoint_t kernel_trail_checkpoint(void)
     marks_classes = xrealloc(marks_classes, marks_cap * CLASSES * sizeof *marks_classes);
     marks_snapshot = xrealloc(marks_snapshot, marks_cap * sizeof *marks_snapshot);
     marks_stacks = xrealloc(marks_stacks, marks_cap * stack_count * sizeof *marks_stacks + 1);
+    marks_gen = xrealloc(marks_gen, marks_cap * sizeof *marks_gen);
   }
   mark_stacks(depth);
   marks_snapshot[depth] = take_snapshot();
@@ -1000,8 +1093,10 @@ kernel_checkpoint_t kernel_trail_checkpoint(void)
   marks_suspended[depth] = kernel_trail_suspended;
   marks_outside[depth] = outside ? outside->save() : NULL;
   memcpy(&marks_classes[depth * CLASSES], classes, sizeof classes);
+  marks_gen[depth] = ++gen;
   marks[depth++] = length;
   next_epoch();
+  kernel_trail_live_gen = gen;
   stamp_volatiles();
   return depth - 1;
 }
@@ -1015,16 +1110,23 @@ void kernel_trail_backtrack(kernel_checkpoint_t c)
     struct entry *e = &trail[--length];
     void *addr = E_ADDR(e);
     switch (E_KIND(e)) {
+      /* the stamps of the arena of the generations undone are cleared */
       case WORD:
         memcpy(addr, &e->old, E_LEN(e));
+        if (in_arena(addr)) fill_gens((uintptr_t)addr, E_LEN(e), 0);
         break;
       case RANGE: {
         size_t n;
         memcpy(&n, spill + e->old, sizeof n);
         memcpy(addr, spill + e->old + sizeof n, n);
+        if (in_arena(addr)) fill_gens((uintptr_t)addr, n, 0);
         spill_len = e->old;
         break;
       }
+      case LINK:
+        memcpy(addr, &e->old, sizeof(void *));
+        fill_gens((uintptr_t)addr, class_size(E_LEN(e)), 0);
+        break;
       case FREE: {
         /* the block is alive again */
         size_t i = block(addr);
@@ -1063,7 +1165,9 @@ void kernel_trail_backtrack(kernel_checkpoint_t c)
   memcpy(classes, &marks_classes[c * CLASSES], sizeof classes);
   restore_snapshot(marks_snapshot[c]);
   if (outside) outside->restore(marks_outside[c]);
+  gen = marks_gen[c];
   next_epoch();
+  kernel_trail_live_gen = gen;
   stamp_volatiles();
 }
 
@@ -1075,6 +1179,7 @@ void kernel_trail_release(kernel_checkpoint_t c)
   if (depth > 0) return;
   if (outside && outside->settled) outside->settled();
   kernel_trail_live_epoch = 0;
+  kernel_trail_live_gen = 0;
   for (size_t k = 0; k < length; k++)
     if (E_KIND(&trail[k]) == FREE) {
       size_t i = block(E_ADDR(&trail[k]));
@@ -1098,46 +1203,134 @@ static int fresh_since(uintptr_t a, size_t k)
   return a >= (uintptr_t)m->bump && a < (uintptr_t)m->end;
 }
 
-/* The words logged by a segment of the trail, while dropping a
-   checkpoint: those of the arena in a bitmap, the other entries by
-   address and length */
-static uint64_t *seen_bits;
-static struct { uintptr_t a; size_t n; } *seen;
-static size_t seen_cap;
+/* Dropping checkpoints
 
-static size_t seen_slot(uintptr_t a, size_t n)
-{
-  size_t h = page_hash(a ^ n << 56, seen_cap);
-  while (seen[h].a && (seen[h].a != a || seen[h].n != n)) h = (h + 1) & (seen_cap - 1);
-  return h;
-}
+   The segments of the trail after the checkpoints dropped merge into the
+   one before: keeping, of its entries, the oldest of each word, none in
+   the blocks cut since its checkpoint (a backtrack frees them), but the
+   links of the dead blocks reused, for their stamps; before the first
+   checkpoint, only the frees and the deferred calls, made when no
+   checkpoint is live. While a segment merges, its words are marked in
+   their stamps, by GEN_SEEN or UINT32_MAX, then stamped as logged since
+   its checkpoint: in place. */
 
 static void entry_span(const struct entry *e, uintptr_t *a, size_t *n)
 {
   *a = (uintptr_t)E_ADDR(e);
   if (E_KIND(e) == RANGE) memcpy(n, spill + e->old, sizeof *n);
+  else if (E_KIND(e) == LINK) *n = sizeof(void *);
   else *n = E_LEN(e);
 }
 
-/* Mark (1), test (0), or unmark (-1) the words of [e] */
-static int seen_words(const struct entry *e, int op)
+/* The stamps of the words from [a], outside the arena: of its region, or
+   of the state bits; NULL if unknown */
+static uint32_t *stamps_at(uintptr_t a)
+{
+  if (bits && a >= (uintptr_t)bits && a < (uintptr_t)bits + BITS_SIZE)
+    return &bit_stamps[(a - (uintptr_t)bits) >> 3];
+  size_t i = find(a);
+  if (i == SIZE_MAX || !regions[i].stamps) return NULL;
+  return &regions[i].stamps[(a >> 3) - (regions[i].start >> 3)];
+}
+
+/* Mark the words of [e] (op 1), whether they all were, or stamp those
+   marked with [g] in the arena, [ep] elsewhere (op 0) */
+static int see(const struct entry *e, int op, kernel_trail_gen_t g, uint32_t ep)
 {
   uintptr_t a;
   size_t n;
   entry_span(e, &a, &n);
+  size_t count = ((a + n - 1) >> 3) - (a >> 3) + 1;
+  int all = 1;
   if (in_arena((void *)a)) {
-    for (size_t w = (a - (uintptr_t)arena) >> 3; w <= (a + n - 1 - (uintptr_t)arena) >> 3; w++) {
-      uint64_t bit = (uint64_t)1 << (w & 63);
-      if (op > 0) seen_bits[w >> 6] |= bit;
-      else if (op < 0) seen_bits[w >> 6] &= ~bit;
-      else if (!(seen_bits[w >> 6] & bit)) return 0;
-    }
-    return 1;
+    kernel_trail_gen_t *st = shadow_of(a);
+    for (size_t k = 0; k < count; k++)
+      if (st[k] != GEN_SEEN) {
+        if (op) all = 0, st[k] = GEN_SEEN;
+      } else if (!op) st[k] = g;
+    return all;
   }
-  if (E_KIND(e) != WORD) return 0;
-  size_t h = seen_slot(a, n);
-  if (op > 0) seen[h].a = a, seen[h].n = n;
-  return seen[h].a != 0;
+  uint32_t *st = stamps_at(a);
+  if (!st) return 0;
+  for (size_t k = 0; k < count; k++)
+    if (st[k] != UINT32_MAX) {
+      if (op) all = 0, st[k] = UINT32_MAX;
+    } else if (!op) st[k] = ep;
+  return all;
+}
+
+/* Drop the checkpoints flagged in [dropped], by index */
+static void compact(const unsigned char *dropped)
+{
+  size_t k = 0;
+  while (k < depth && !dropped[k]) k++;
+  if (k == depth) return;
+  /* from the segment that the first one dropped merges into */
+  if (k > 0) k--;
+  size_t r = marks[k], w = r, spill_w = SIZE_MAX;
+  while (k < depth) {
+    /* the segment of [k] and those of the dropped ones after it */
+    int head = dropped[k];
+    size_t next = k + 1;
+    while (next < depth && dropped[next]) next++;
+    size_t end = next < depth ? marks[next] : length, w0 = w;
+    int merging = head || next > k + 1;
+    if (!head) marks[k] = w;
+    for (; r < end; r++) {
+      struct entry e = trail[r];
+      enum kind kind = E_KIND(&e);
+      int keep = 1;
+      if (head) keep = kind == FREE || kind == DEFER;
+      else if (merging && (kind == WORD || kind == RANGE || kind == LINK)) {
+        uintptr_t a = (uintptr_t)E_ADDR(&e);
+        keep = !(in_arena((void *)a) && fresh_since(a, k)) && (!see(&e, 1, 0, 0) || kind == LINK);
+      }
+      if (kind == RANGE && spill_w == SIZE_MAX) spill_w = e.old;
+      if (!keep) continue;
+      if (kind == RANGE) {
+        size_t n;
+        memcpy(&n, spill + e.old, sizeof n);
+        memmove(spill + spill_w, spill + e.old, sizeof n + n);
+        e.old = spill_w;
+        spill_w += sizeof n + n;
+      }
+      trail[w++] = e;
+    }
+    /* the words of the last segment are logged since the last checkpoint;
+       of the others, since theirs, which a backtrack to it clears */
+    if (merging && !head)
+      for (size_t q = w0; q < w; q++) {
+        enum kind kind = E_KIND(&trail[q]);
+        if (kind == WORD || kind == RANGE || kind == LINK)
+          see(&trail[q], 0, next == depth ? gen : marks_gen[k], next == depth ? epoch : 0);
+      }
+    k = next;
+  }
+  shrink(w, spill_w != SIZE_MAX ? spill_w : spill_len);
+  size_t d = 0;
+  for (size_t j = 0; j < depth; j++) {
+    if (dropped[j]) {
+      free_snapshot(marks_snapshot[j]);
+      if (outside) outside->release(marks_outside[j]);
+      continue;
+    }
+#define MOVE(m, n) memmove(&(m)[d * (n)], &(m)[j * (n)], (n) * sizeof *(m))
+    if (d != j) {
+      MOVE(marks, 1);
+      MOVE(marks_suspended, 1);
+      MOVE(marks_countdown, 1);
+      MOVE(marks_serials, 1);
+      MOVE(marks_arena, 1);
+      MOVE(marks_classes, CLASSES);
+      MOVE(marks_snapshot, 1);
+      MOVE(marks_outside, 1);
+      MOVE(marks_stacks, stack_count);
+      MOVE(marks_gen, 1);
+    }
+#undef MOVE
+    d++;
+  }
+  depth = d;
 }
 
 void kernel_trail_drop(kernel_checkpoint_t c)
@@ -1147,69 +1340,50 @@ void kernel_trail_drop(kernel_checkpoint_t c)
     kernel_trail_release(0);
     return;
   }
-  size_t from = marks[c], to = c + 1 < depth ? marks[c + 1] : length, w = from;
-  if (!seen_bits) seen_bits = reserve(ARENA_SIZE >> 6);
-  /* the words of the previous segment, whose older contents are kept */
-  size_t prev = c > 0 ? marks[c - 1] : 0;
-  if (c > 0) {
-    seen_cap = 64;
-    while (seen_cap < 2 * (from - prev)) seen_cap *= 2;
-    seen = calloc(seen_cap, sizeof *seen);
-    if (!seen) fail("out of memory");
-    for (size_t k = prev; k < from; k++)
-      if (E_KIND(&trail[k]) == WORD || E_KIND(&trail[k]) == RANGE) seen_words(&trail[k], 1);
+  unsigned char *dropped = calloc(depth, 1);
+  if (!dropped) fail("out of memory");
+  dropped[c] = 1;
+  compact(dropped);
+  free(dropped);
+}
+
+static void (*on_drop)(kernel_checkpoint_t);
+
+void kernel_trail_on_drop(void (*f)(kernel_checkpoint_t c)) { on_drop = f; }
+
+/* Pack the live checkpoints: the first and the latest quarter of the
+   generations are kept, the others merged by eight */
+static void pack(void)
+{
+  if (!on_drop) fail("too many live checkpoints (see kernel_trail_on_drop)");
+  size_t n = depth, recent = GEN_LAST / 4;
+  unsigned char *dropped = calloc(n, 1);
+  if (!dropped) fail("out of memory");
+  for (size_t j = 1; j + recent < n; j++) dropped[j] = (j - 1) % 8 != 0;
+  compact(dropped);
+  packed++;
+  for (size_t j = 0, gone = 0; j < n; j++)
+    if (dropped[j]) on_drop(j - gone++);
+  free(dropped);
+}
+
+/* Renumber the generations after the live checkpoints, 1 to [depth]: a
+   stamp between the generations of two checkpoints takes the number of
+   the first, before the first one 0 */
+static void renumber(void)
+{
+  static kernel_trail_gen_t map[(size_t)GEN_SEEN + 1];
+  size_t k = 0;
+  for (size_t v = 0; v <= GEN_SEEN; v++) {
+    while (k < depth && v >= marks_gen[k]) k++;
+    map[v] = (kernel_trail_gen_t)k;
   }
-  /* the entries of segment [c] still needed for a backtrack to [c - 1]:
-     not for blocks cut since, nor for words logged before; none for
-     the first checkpoint, but the frees and the deferred calls, made
-     when no checkpoint is live */
-  size_t spill_w = SIZE_MAX, next = c + 1;
-  for (size_t r = from; r < length; r++) {
-    struct entry e = trail[r];
-    enum kind kind = E_KIND(&e);
-    int keep = 1;
-    if (r < to) {
-      if (c == 0) keep = kind == FREE || kind == DEFER;
-      else if (kind == WORD || kind == RANGE) {
-        uintptr_t a = (uintptr_t)E_ADDR(&e);
-        keep = !(in_arena((void *)a) && fresh_since(a, c - 1)) && !seen_words(&e, 0);
-      }
-    }
-    if (kind == RANGE && spill_w == SIZE_MAX) spill_w = e.old;
-    if (!keep) continue;
-    if (kind == RANGE) {
-      size_t n;
-      memcpy(&n, spill + e.old, sizeof n);
-      memmove(spill + spill_w, spill + e.old, sizeof n + n);
-      e.old = spill_w;
-      spill_w += sizeof n + n;
-    }
-    /* the marks of the later checkpoints follow their entries (all kept) */
-    while (next < depth && marks[next] == r) marks[next++] = w;
-    trail[w++] = e;
-  }
-  while (next < depth) marks[next++] = w;
-  shrink(w, spill_w != SIZE_MAX ? spill_w : spill_len);
-  if (c > 0) {
-    for (size_t k = prev; k < from; k++)
-      if (E_KIND(&trail[k]) == WORD || E_KIND(&trail[k]) == RANGE) seen_words(&trail[k], -1);
-    free(seen);
-    seen = NULL;
-  }
-  free_snapshot(marks_snapshot[c]);
-  if (outside) outside->release(marks_outside[c]);
-#define DROP(m, n) memmove(&(m)[c * (n)], &(m)[(c + 1) * (n)], (depth - c - 1) * (n) * sizeof *(m))
-  DROP(marks, 1);
-  DROP(marks_suspended, 1);
-  DROP(marks_countdown, 1);
-  DROP(marks_serials, 1);
-  DROP(marks_arena, 1);
-  DROP(marks_classes, CLASSES);
-  DROP(marks_snapshot, 1);
-  DROP(marks_outside, 1);
-  DROP(marks_stacks, stack_count);
-#undef DROP
-  depth--;
+  if (arena)
+    for (size_t w = 0; w < (size_t)(arena_top - arena) >> 3; w++)
+      kernel_trail_shadow[w] = map[kernel_trail_shadow[w]];
+  for (k = 0; k < depth; k++) marks_gen[k] = (kernel_trail_gen_t)(k + 1);
+  gen = (kernel_trail_gen_t)depth;
+  renumbered++;
 }
 
 size_t kernel_trail_depth(void) { return depth; }
@@ -1485,15 +1659,22 @@ void kernel_trail_stats(FILE *out)
   size_t kinds[16] = { 0 };
   for (size_t k = 0; k < length; k++) kinds[E_KIND(&trail[k])]++;
   static const char *names[] = { "WORD", "RANGE", "ALLOC", "FREE", "GIVEN", "DEFER",
-                                 "VOLATILE", "UNVOLATILE" };
+                                 "VOLATILE", "UNVOLATILE", "LINK" };
+  size_t elt_bytes = 0, elt8_bytes = 0;
+  for (size_t k = 0; k < elt_cap; k++)
+    if (elts[k].start && elts[k].elt) {
+      elt_bytes += elts[k].end - elts[k].start;
+      if (elts[k].elt == 8) elt8_bytes += elts[k].end - elts[k].start;
+    }
   size_t page_ids = 0;
   for (size_t k = 0; k < page_cap; k++) page_ids += pages && pages[k].ids ? pages[k].cap : 0;
   fprintf(out, "arena: %.1f MB used (resident %.1f), %zu live blocks %.1f MB, %zu free %.1f MB"
           " (%zu on the free lists)\n", used / M, resident(arena, used) / M, n.live_n, n.live / M,
           n.freed_n, n.freed / M, free_listed);
-  fprintf(out, "regions: %zu ids (cap %zu) x %zu B = %.1f MB, of %.1f MB; elements: %zu blocks\n",
+  fprintf(out, "regions: %zu ids (cap %zu) x %zu B = %.1f MB, of %.1f MB; elements: %zu blocks,"
+          " %.1f MB (%.1f MB of 8-byte elements)\n",
           region_count, region_cap, sizeof(struct region), region_cap * sizeof(struct region) / M,
-          other / M, elt_count);
+          other / M, elt_count, elt_bytes / M, elt8_bytes / M);
   fprintf(out, "shadow: resident %.1f MB; state bits: resident %.1f MB; pages: %zu x %zu B + %.1f MB of ids\n",
           arena ? resident(kernel_trail_shadow, (used >> 3) * sizeof *kernel_trail_shadow) / M : 0.0,
           arena ? (resident(bits, used >> 6) + resident(bit_stamps, used >> 7)) / M : 0.0,
@@ -1502,10 +1683,12 @@ void kernel_trail_stats(FILE *out)
           length, sizeof(struct entry), length * sizeof(struct entry) / M,
           trail ? resident(trail, length * sizeof *trail) / M : 0.0, spill_len / M,
           spill ? resident(spill, spill_len) / M : 0.0);
-  for (int k = 0; k < 8; k++)
+  for (int k = 0; k < 9; k++)
     if (kinds[k]) fprintf(out, "  %-10s %zu\n", names[k], kinds[k]);
   fprintf(out, "checkpoints: %zu, snapshots %.1f MB; volatile blocks: %zu, %.1f MB\n",
           depth, snapshot_bytes / M, vol_count, vol_bytes / M);
+  fprintf(out, "generations: %d bits, %u now, renumbered %zu times, checkpoints packed %zu times\n",
+          KERNEL_TRAIL_GEN_BITS, (unsigned)gen, renumbered, packed);
 }
 
 /* Allocation */
