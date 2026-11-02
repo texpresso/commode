@@ -394,18 +394,24 @@ static uint32_t *word_stamps(struct region *r)
   return r->stamps;
 }
 
+#define SMALL_BLOCK 256
+
 void *kernel_trail_store(void *p, size_t n)
 {
   if (depth == 0 || n == 0) return p;
   size_t i = find((uintptr_t)p);
   if (i == SIZE_MAX) return p;
   struct region *r = &regions[i];
+  uintptr_t a = (uintptr_t)p;
+  /* a small block of the arena, an object initialized field by field, is
+     taken whole: one entry, and its other stores take the fast path */
+  if (in_arena(p) && r->end - r->start <= SMALL_BLOCK) a = r->start, n = r->end - r->start;
   if (r->born != SIZE_MAX && r->born >= marks[depth - 1]) {
     /* new since the last checkpoint: stamped, for the fast path */
-    if (in_arena(p)) fresh_words((uintptr_t)p, n, r->start, r->end, r->stamps);
+    if (in_arena(p)) fresh_words(a, n, r->start, r->end, r->stamps);
     return p;
   }
-  log_words((uintptr_t)p, n, r->start, r->end, word_stamps(r));
+  log_words(a, n, r->start, r->end, word_stamps(r));
   return p;
 }
 
