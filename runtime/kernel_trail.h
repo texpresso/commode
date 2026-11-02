@@ -120,6 +120,14 @@ void *kernel_trail_store_elt(void *p, size_t n, void *cache, size_t elt);
 typedef void (*kernel_trail_thunk)(unsigned long, unsigned long, unsigned long, unsigned long);
 void kernel_trail_defer(kernel_trail_thunk f, unsigned long a0, unsigned long a1,
                         unsigned long a2, unsigned long a3);
+/* The block of the arena containing [p] is volatile until freed: copied
+   whole at each checkpoint instead of logging its stores, which the kernel
+   may leave unlogged (annotation [untracked]) */
+void kernel_trail_volatile(void *p);
+/* The block of the arena containing [p] is volatile until freed: copied
+   whole at each checkpoint instead of logging its stores, which the kernel
+   may leave unlogged (annotation [untracked]) */
+void kernel_trail_volatile(void *p);
 /* The block [p] leaves the kernel, given to a primitive: returns the
    pointer to pass it, a copy from the C library for a block of the arena */
 void *kernel_trail_give(void *p);

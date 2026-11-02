@@ -74,6 +74,8 @@ struct region {
   uint32_t *elt_stamps;
   /* a transient variable: neither logged nor hashed */
   int transient;
+  /* a volatile block: its index in vols, plus one, or 0 */
+  size_t vol;
 };
 
 /* regions, by id; region_count is the number of ids used */
@@ -279,8 +281,9 @@ static size_t block(void *p)
 /* DEFER: a call to a primitive, made when no checkpoint is live */
 /* ARENA_FREE, REUSE: a block of the arena put on, or taken from, the free
    list of its class [len]; REUSE keeps its previous serial in [old] */
-/* RANGE: the old contents of several words, at offset [old] of the spill */
-enum kind { WORD, RANGE, ALLOC, FREE, GIVEN, DEFER, ARENA_FREE, REUSE };
+/* RANGE: the old contents of several words, at offset [old] of the spill;
+   VOLATILE, UNVOLATILE: a block becomes, or stops being, volatile */
+enum kind { WORD, RANGE, ALLOC, FREE, GIVEN, DEFER, ARENA_FREE, REUSE, VOLATILE, UNVOLATILE };
 
 struct entry {
   void *addr;
@@ -543,12 +546,78 @@ void kernel_trail_region_transient(void *p, size_t n)
   regions[add_region(p, n, 0, SIZE_MAX)].transient = 1;
 }
 
+/* The volatile blocks, by region id: the state of the threads of an
+   interpreter, whose stores are not logged (annotation [untracked]): they
+   are copied whole with the snapshot of each checkpoint, and written back
+   by the backtracks, after the trail is undone. Their words are stamped
+   with each new epoch, so that the stores the kernel still checks into
+   them take the fast path. */
+static size_t *vols, vol_count, vol_cap;
+static size_t vol_bytes;
+
+static void vol_add(size_t i)
+{
+  if (vol_count == vol_cap) {
+    vol_cap = vol_cap ? 2 * vol_cap : 64;
+    vols = xrealloc(vols, vol_cap * sizeof *vols);
+  }
+  vols[vol_count++] = i;
+  regions[i].vol = vol_count;
+  vol_bytes += regions[i].end - regions[i].start;
+}
+
+static void vol_remove(size_t i)
+{
+  size_t k = regions[i].vol - 1;
+  vols[k] = vols[--vol_count];
+  regions[vols[k]].vol = k + 1;
+  regions[i].vol = 0;
+  vol_bytes -= regions[i].end - regions[i].start;
+}
+
+static void stamp_volatiles(void)
+{
+  for (size_t k = 0; k < vol_count; k++) {
+    struct region *r = &regions[vols[k]];
+    fresh_words(r->start, r->end - r->start, r->start, r->end, r->stamps);
+  }
+}
+
+void kernel_trail_volatile(void *p)
+{
+  size_t i = in_arena(p) ? find((uintptr_t)p) : SIZE_MAX;
+  if (i == SIZE_MAX) fail("a volatile block not allocated by the kernel");
+  struct region *r = &regions[i];
+  if (r->vol) return;
+  if (depth > 0) {
+    /* its contents at the last checkpoint, if it existed */
+    if (r->born == SIZE_MAX || r->born < marks[depth - 1])
+      log_words(r->start, r->end - r->start, r->start, r->end, r->stamps);
+    fresh_words(r->start, r->end - r->start, r->start, r->end, r->stamps);
+    push(VOLATILE, (void *)r->start, 0);
+  }
+  vol_add(i);
+}
+
+/* The variables copied at each checkpoint, then the volatile blocks: their
+   count, and for each its address, length and contents */
 static void *take_snapshot(void)
 {
-  char *b = xrealloc(NULL, snapshot_size), *q = b;
+  size_t n = snapshot_size + sizeof vol_count + vol_count * 2 * sizeof(size_t) + vol_bytes;
+  char *b = xrealloc(NULL, n), *q = b;
   for (size_t k = 0; k < snapshot_count; k++) {
     memcpy(q, snapshots[k].p, snapshots[k].n);
     q += snapshots[k].n;
+  }
+  memcpy(q, &vol_count, sizeof vol_count);
+  q += sizeof vol_count;
+  for (size_t k = 0; k < vol_count; k++) {
+    struct region *r = &regions[vols[k]];
+    size_t a = r->start, len = r->end - r->start;
+    memcpy(q, &a, sizeof a);
+    memcpy(q + sizeof a, &len, sizeof len);
+    memcpy(q + 2 * sizeof a, (void *)a, len);
+    q += 2 * sizeof a + len;
   }
   return b;
 }
@@ -558,6 +627,15 @@ static void restore_snapshot(const char *b)
   for (size_t k = 0; k < snapshot_count; k++) {
     memcpy(snapshots[k].p, b, snapshots[k].n);
     b += snapshots[k].n;
+  }
+  size_t count, a, len;
+  memcpy(&count, b, sizeof count);
+  b += sizeof count;
+  for (size_t k = 0; k < count; k++) {
+    memcpy(&a, b, sizeof a);
+    memcpy(&len, b + sizeof a, sizeof len);
+    memcpy((void *)a, b + 2 * sizeof a, len);
+    b += 2 * sizeof a + len;
   }
 }
 
@@ -695,6 +773,10 @@ static void arena_free(void *p, size_t i)
 {
   size_t size;
   unsigned c = size_class(regions[i].end - regions[i].start, &size);
+  if (regions[i].vol) {
+    vol_remove(i);
+    if (depth > 0) push(UNVOLATILE, p, 0);
+  }
   regions[i].freed = 1;
   push_free(c, p);
   if (depth > 0) push(ARENA_FREE, p, c);
@@ -744,6 +826,7 @@ kernel_checkpoint_t kernel_trail_checkpoint(void)
   marks_outside[depth] = outside ? outside->save() : NULL;
   marks[depth++] = length;
   next_epoch();
+  stamp_volatiles();
   return depth - 1;
 }
 
@@ -793,6 +876,12 @@ void kernel_trail_backtrack(kernel_checkpoint_t c)
         break;
       case GIVEN:
         break;
+      case VOLATILE:
+        vol_remove(block(e->addr));
+        break;
+      case UNVOLATILE:
+        vol_add(block(e->addr));
+        break;
     }
   }
   release_outside(c + 1);
@@ -804,6 +893,7 @@ void kernel_trail_backtrack(kernel_checkpoint_t c)
   restore_snapshot(marks_snapshot[c]);
   if (outside) outside->restore(marks_outside[c]);
   next_epoch();
+  stamp_volatiles();
 }
 
 void kernel_trail_release(kernel_checkpoint_t c)

@@ -59,7 +59,12 @@
    - [alias PRIM F]: the calls of the primitive PRIM in the kernel are
      calls of F, with the same type: for the allocators of a library
      outside the kernel (xmalloc for malloc), so that the blocks of the
-     kernel are allocated by the runtime.
+     kernel are allocated by the runtime;
+   - [untracked TAG...]: the stores into the structures of these tags (or
+     their members) are not logged: they must lie in volatile blocks,
+     which the kernel registers with kernel_trail_volatile and the runtime
+     copies at each checkpoint (the state of the threads of an
+     interpreter).
    By default, the pointee of a pointer parameter is logged, if it is
    complete and not a buffer (char or void). *)
 
@@ -163,15 +168,18 @@ type annotations = {
   deferred : string list;
   (* the primitives called as others, by name *)
   aliases : (string * string) list;
+  (* the tags of the structures whose stores are not logged *)
+  untracked : string list;
 }
 
 let no_annotations =
   { prims = []; arrays = []; snapshots = []; snapshot_up_to = 0; transients = []; stacks = [];
-    deferred = []; aliases = [] }
+    deferred = []; aliases = []; untracked = [] }
 
 let parse_annotations path =
   let l = ref [] and arrays = ref [] and snapshots = ref [] and up_to = ref 0
-  and deferred = ref [] and transients = ref [] and stacks = ref [] and aliases = ref [] in
+  and deferred = ref [] and transients = ref [] and stacks = ref [] and aliases = ref []
+  and untracked = ref [] in
   let add prim action params = List.iter (fun p -> l := (prim, p, action) :: !l) params in
   In_channel.with_open_text path In_channel.input_lines
   |> List.iteri (fun i line ->
@@ -191,6 +199,7 @@ let parse_annotations path =
       | "transient" :: (_ :: _ as vars) -> transients := List.rev_append vars !transients
       | "deferred" :: (_ :: _ as prims) -> deferred := List.rev_append prims !deferred
       | ["alias"; prim; f] -> aliases := (prim, f) :: !aliases
+      | "untracked" :: (_ :: _ as tags) -> untracked := List.rev_append tags !untracked
       | ["writes"; prim; param; size] ->
         let size = match int_of_string_opt size with
           | Some n -> Bytes n
@@ -200,7 +209,8 @@ let parse_annotations path =
       | _ -> failwith (Printf.sprintf "%s:%d: invalid annotation" path (i + 1)));
   { prims = List.rev !l; arrays = List.rev !arrays; snapshots = List.rev !snapshots;
     snapshot_up_to = !up_to; transients = List.rev !transients; stacks = List.rev !stacks;
-    deferred = List.rev !deferred; aliases = List.rev !aliases }
+    deferred = List.rev !deferred; aliases = List.rev !aliases;
+    untracked = List.rev !untracked }
 
 type resolved_size = R_bytes of int | R_arg of int | R_string
 
@@ -460,11 +470,23 @@ let runtime_object lv = match global_root lv with
   | Some v -> is_runtime v.v_name
   | None -> false
 
-let instrument_expr ~annotated ~stamped ~arrays ~unlogged ~deferred (t : Boundary.t) e =
+(* An lvalue that is, or is part of, a structure of an untracked tag *)
+let rec untracked_lvalue ~untracked lv =
+  (match lv.ty.desc with
+   | Compound { c_tag = Some tag; _ } -> List.mem tag untracked
+   | _ -> false)
+  || match lv.e with
+  | Member (a, _) -> untracked_lvalue ~untracked a
+  | Index (a, _) -> (match a.e with Decay b -> untracked_lvalue ~untracked b | _ -> false)
+  | _ -> false
+
+let instrument_expr ~annotated ~stamped ~arrays ~unlogged ~untracked ~deferred (t : Boundary.t) e =
   let unlogged_object lv = match global_root lv with
     | Some v -> unlogged v
     | None -> false in
-  let not_logged lv = local_object lv || runtime_object lv || unlogged_object lv in
+  let not_logged lv =
+    local_object lv || runtime_object lv || unlogged_object lv
+    || (untracked <> [] && untracked_lvalue ~untracked lv) in
   match e.e with
   | Assign (_, lv, _) when not_logged lv -> e
   | Incdec (_, lv) when not_logged lv -> e
@@ -690,7 +712,8 @@ let transform ?(annotations = no_annotations) ~polls (t : Boundary.t)
       Some (c, elt)
     | None -> None
   in
-  let p = Typing.Rewrite.program (instrument_expr ~annotated ~stamped ~arrays ~unlogged:unlogged_state ~deferred t) p in
+  let p = Typing.Rewrite.program (instrument_expr ~annotated ~stamped ~arrays ~unlogged:unlogged_state
+                                               ~untracked:annotations.untracked ~deferred t) p in
   (* the caches of the array variables defined in this unit, declared in
      the others *)
   let own_caches = Hashtbl.fold (fun _ v acc ->
