@@ -1,7 +1,8 @@
 /* Runtime of the tags carried by a kernel (lib/trail/tag.ml): the planes
    of the tags of the fields of arrays, allocated in the arena of the trail
-   (so that they are backtracked like the arrays), and the hashes of check
-   mode. */
+   (so that they are backtracked like the arrays; the trail logs their
+   tags with the words of the arrays, see kernel_trail.h), and the hashes
+   of check mode. */
 
 #include <stddef.h>
 #include <stdint.h>
@@ -9,33 +10,35 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "kernel_trail.h"
+
 void *kernel_trail_malloc(size_t n);
 void kernel_trail_free(void *p);
-void *kernel_trail_store(void *p, size_t n);
 
-/* A plane: its size in bytes, then the tags */
-struct plane {
-  size_t bytes;
-  size_t pad;
-  uint32_t tags[];
-};
-
-/* The plane of an array allocated with [bytes] bytes, of elements of [elt]
-   bytes with [k] tagged fields each, replacing [old]: zero, or the tags of
-   [old] if [keep] (a reallocation). Freed for no bytes. */
-void *kernel_trail_tag_plane(void *old, size_t bytes, size_t elt, size_t k, int keep)
+/* The plane of the tags of [base], the block of [bytes] bytes just
+   allocated, of elements of [elt] bytes with [k] tagged fields each, for
+   the variable [var] that points at the tags of [old]: zero, or the tags
+   of [old] if [keep] (a reallocation). Freed for no bytes. */
+void *kernel_trail_tag_plane(void *var, void *old, void *base, size_t bytes, size_t elt,
+                             size_t k, int keep)
 {
-  struct plane *o = old ? (struct plane *)((char *)old - offsetof(struct plane, tags)) : NULL;
+  struct kernel_trail_plane *o = old
+    ? (struct kernel_trail_plane *)((char *)old - offsetof(struct kernel_trail_plane, tags)) : NULL;
   void *r = NULL;
+  kernel_trail_plane_register(var);
   if (bytes) {
-    size_t n = (bytes + elt - 1) / elt * k * sizeof(uint32_t);
-    struct plane *p = kernel_trail_malloc(sizeof *p + n);
+    size_t n = (bytes + elt - 1) / elt * k * sizeof(unsigned);
+    struct kernel_trail_plane *p = kernel_trail_malloc(sizeof *p + n);
     if (!p) {
       fprintf(stderr, "kernel_tag: out of memory for a plane of %zu bytes\n", n);
       abort();
     }
     p = kernel_trail_store(p, sizeof *p + n);
     p->bytes = n;
+    p->base = base;
+    p->base_bytes = bytes;
+    p->elt = (unsigned)elt;
+    p->k = (unsigned)k;
     size_t kept = 0;
     if (keep && o) {
       kept = o->bytes < n ? o->bytes : n;

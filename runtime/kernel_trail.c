@@ -548,6 +548,35 @@ static int arena_fresh(uintptr_t b, unsigned c)
 
 #define SMALL_BLOCK 256
 
+/* The variables pointing at the tags of planes */
+static unsigned **planes[16];
+static size_t plane_count;
+
+void kernel_trail_plane_register(void *var)
+{
+  for (size_t k = 0; k < plane_count; k++)
+    if (planes[k] == var) return;
+  if (plane_count == sizeof planes / sizeof *planes) fail("too many planes of tags");
+  planes[plane_count++] = var;
+}
+
+/* Words [a, a + n) logged: the tags of their elements too, if they are
+   the elements of a plane */
+static void log_planes(uintptr_t a, size_t n)
+{
+  for (size_t k = 0; k < plane_count; k++) {
+    unsigned *tags = *planes[k];
+    if (!tags) continue;
+    struct kernel_trail_plane *h =
+      (struct kernel_trail_plane *)((char *)tags - offsetof(struct kernel_trail_plane, tags));
+    uintptr_t b = (uintptr_t)h->base;
+    if (a + n <= b || a >= b + h->base_bytes) continue;
+    uintptr_t lo = a < b ? b : a, hi = a + n > b + h->base_bytes ? b + h->base_bytes : a + n;
+    size_t i = (lo - b) / h->elt, j = (hi - 1 - b) / h->elt + 1;
+    kernel_trail_store(tags + i * h->k, (j - i) * h->k * sizeof *tags);
+  }
+}
+
 void *kernel_trail_store(void *p, size_t n)
 {
   if (depth == 0 || n == 0) return p;
@@ -560,13 +589,14 @@ void *kernel_trail_store(void *p, size_t n)
     if (e - b <= SMALL_BLOCK) a = b, n = e - b;
     /* new since the last checkpoint: stamped, for the fast path */
     if (arena_fresh(b, c)) fresh_words(a, n, b, e, shadow_of(b));
-    else log_arena(a, n, b, e, shadow_of(b));
+    else log_arena(a, n, b, e, shadow_of(b)), log_planes(a, n);
     return p;
   }
   size_t i = find(a);
   if (i == SIZE_MAX) return p;
   struct region *r = &regions[i];
   log_words(a, n, r->start, r->end, word_stamps(r));
+  log_planes(a, n);
   return p;
 }
 
@@ -703,6 +733,7 @@ void *kernel_trail_store_elt(void *p, size_t n, void *cache, size_t elt)
       if (start + k * elt < dead) {
         if (stamps) log_words(start + k * elt, elt, start, end, stamps);
         else log_arena(start + k * elt, elt, start, end, shadow_of(start));
+        log_planes(start + k * elt, elt);
       }
       (*elt_stamps)[k] = epoch;
     }

@@ -107,6 +107,19 @@ void kernel_trail_region_snapshot(void *p, size_t n);
 /* A variable whose value is dead between the kernel calls: its stores are
    not logged, and it is neither restored nor hashed */
 void kernel_trail_region_transient(void *p, size_t n);
+/* The planes of tags (runtime/kernel_tag.c, lib/trail/tag.ml): an array of
+   tags for the elements of a block of the kernel, its base, starting with
+   this header in the arena; the variable pointing at its tags is
+   registered. The stores into a plane are not logged: when the trail logs
+   words of the base, it logs the tags of their elements with them. */
+struct kernel_trail_plane {
+  size_t bytes;      /* of the tags */
+  char *base;        /* the block of the elements */
+  size_t base_bytes;
+  unsigned elt, k;   /* the size of an element, its tags */
+  unsigned tags[];
+};
+void kernel_trail_plane_register(void *var);
 /* The epoch of the stamps while a checkpoint is live, 0 otherwise */
 extern unsigned int kernel_trail_live_epoch;
 /* The generation of the stamps of the arena while a checkpoint is live, 0

@@ -480,12 +480,21 @@ let rec untracked_lvalue ~untracked lv =
   | Index (a, _) -> (match a.e with Decay b -> untracked_lvalue ~untracked b | _ -> false)
   | _ -> false
 
+(* An element of a plane of tags (Tag): logged by the runtime with the
+   element of its base, which is stored first *)
+let plane_element lv = match lv.e with
+  | Index (a, _) ->
+    (match (Boundary.strip a).e with
+     | Var v -> v.v_global && String.starts_with ~prefix:"kernel_tags__" v.v_name
+     | _ -> false)
+  | _ -> false
+
 let instrument_expr ~annotated ~stamped ~arrays ~unlogged ~untracked ~deferred (t : Boundary.t) e =
   let unlogged_object lv = match global_root lv with
     | Some v -> unlogged v
     | None -> false in
   let not_logged lv =
-    local_object lv || runtime_object lv || unlogged_object lv
+    local_object lv || runtime_object lv || unlogged_object lv || plane_element lv
     || (untracked <> [] && untracked_lvalue ~untracked lv) in
   match e.e with
   | Assign (_, lv, _) when not_logged lv -> e

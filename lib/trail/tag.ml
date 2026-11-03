@@ -114,7 +114,7 @@ let local name ty =
 
 let runtime_fn = Log.runtime_fn
 let plane_fn = lazy (runtime_fn "tag_plane" Log.void_ptr
-                       [Log.void_ptr; size_t (); size_t (); size_t (); Ty.int])
+                       [Log.void_ptr; Log.void_ptr; Log.void_ptr; size_t (); size_t (); size_t (); Ty.int])
 let hash_fn = lazy (runtime_fn "tag_hash" uint [llong])
 let check_fn = lazy (runtime_fn "tag_check" llong [llong; uint; Ty.ptr Ty.char])
 
@@ -756,24 +756,33 @@ and store t ctx e l rhs =
   let rhs', trhs = tr t ctx rhs in
   let plain () = { e with e = Assign (None, fst (tr t ctx ~lv:true l), rhs') }, None in
   (* a store of [rhs'] into [l'], with the tag stores [tags] (given the
-     stored value) before or after it *)
-  let general pre l' tags_before tags_after =
+     stored value) after it: the stores into a plane are not logged, the
+     trail logs the tags of an element with its words (kernel_trail.h), so
+     they follow the store into the element. A tagged variable gets its
+     tag before (its shadow is logged on its own). *)
+  let general ?(before = false) pre l' tags tags_after =
     let ty = unqual l.ty in
     if Log.pure rhs' && not t.check && tags_after = [] then
-      commas (pre @ tags_before (fun () -> rhs') @ [{ e with e = Assign (None, l', rhs') }])
+      let x = { e with e = Assign (None, l', rhs') } in
+      if before then commas (pre @ tags (fun () -> rhs') @ [x])
+      else
+        match tags (fun () -> rhs') with
+        | [] -> commas (pre @ [x])
+        | ts -> commas (pre @ [x] @ ts @ [cast l.ty rhs'])
     else
       let v = local "kernel_tag_v" ty in
       let value () = var_expr v in
+      let store = [S_expr { e with e = Assign (None, l', value ()) }] in
+      let ts = List.map (fun x -> S_expr x) (tags value) in
       stmt_expr ty (List.map (fun x -> S_expr x) pre
                     @ [decl v (Some rhs')]
-                    @ List.map (fun x -> S_expr x) (tags_before value)
-                    @ [S_expr { e with e = Assign (None, l', value ()) }]
+                    @ (if before then ts @ store else store @ ts)
                     @ List.map (fun x -> S_expr x) tags_after
                     @ [S_expr (value ())]) in
   match l.e with
   | Var v when var_tagged t v ->
     let tag = var_expr (shadow v) in
-    general [] l (fun value -> [assign tag (tag_or t ctx trhs (cast l.ty (value ())))]) [],
+    general ~before:true [] l (fun value -> [assign tag (tag_or t ctx trhs (cast l.ty (value ())))]) [],
     Some tag
   | Var v when v.v_global && Hashtbl.mem t.bases (sym v) -> allocation t ctx e v rhs', None
   | Member _ | Index _ ->
@@ -831,8 +840,11 @@ and store t ctx e l rhs =
                     | `Fresh ->
                       Some (assign (plane_lv ctx b bs i' k)
                               (if t.check then hash (field_read b (elt i') k) else ambient ctx))) ks in
-                commas (pre @ pre' @ copies @ [{ e with e = Assign (None, l', rhs'') }] @ fresh
-                        @ (if fresh = [] then [] else [rebuild i'])), None
+                (* the tags copied after the element (read from the
+                   plane of the source, which the store does not change
+                   unless it is the same element) *)
+                commas (pre @ pre' @ [{ e with e = Assign (None, l', rhs'') }] @ copies @ fresh
+                        @ (if copies = [] && fresh = [] then [] else [rebuild i'])), None
               | _ when t.check ->
                 general pre l' (fun _ -> [])
                   (List.map (fun k -> assign (plane_lv ctx b bs i' k) (hash (field_read b (elt i') k))) ks),
@@ -879,7 +891,9 @@ and allocation t ctx e v rhs' =
     | _ -> fail () in
   let pv = plane_var v in
   let plane = cast pv.v_ty (Boundary.call_of (Lazy.force plane_fn)
-                              [cast Log.void_ptr (var_expr pv); bytes; Log.size_of b.b_elt;
+                              [cast Log.void_ptr (Log.addr (var_expr pv));
+                               cast Log.void_ptr (var_expr pv); cast Log.void_ptr (var_expr v);
+                               bytes; Log.size_of b.b_elt;
                                int_const s (Array.length b.b_fields); int_const Ty.int keep]
                               Log.void_ptr) in
   ignore ctx;

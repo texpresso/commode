@@ -33,12 +33,11 @@ context of the innermost one).
     to the glyphs by their order, approximately with ligatures;
   - the log and the contexts, to resolve the tags: in the kernel, to be
     served by TeXpresso to the renderer.
-- Cost, on stress (trail and clock in all): 0.54 s without tags, 0.575 s
-  (+6.5%, +41 MB) with the tags but those of mem, 0.66 s (+22%, +64 MB)
-  with all. The plane of mem is the time (a second cache line for each
-  token read from a list, a second store logged by the trail for each
-  info stored); the plane of eqtb most of the memory (36 MB: it covers the
-  tables of the characters, which need no place; only the control
-  sequences do). Tags that reach no use are pruned (88 globals to 56).
+- Cost, on stress: 0.535 s without tags, 0.587 s with them (+10%; 1.09 s
+  against 1.22 s, +12%, with a checkpoint live), +64 MB. The trail logs
+  the tags of an element with its words, the stores into planes are not
+  logged (they were +24%). The plane of eqtb is most of the memory (36 MB:
+  it covers the tables of the characters, which need no place; only the
+  control sequences do).
 - The ICU and normalising input paths of the clock are not exercised by
   the corpus.
