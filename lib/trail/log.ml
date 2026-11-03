@@ -855,6 +855,11 @@ let preamble () =
     "{";
     "  struct kernel_trail_array *a = cache;";
     "  char *c = p;";
+    "  /* elements of one word in the arena: their stamps are those of the";
+    "     words, in its shadow (not for the stacks, whose dead elements are";
+    "     not logged) */";
+    Printf.sprintf "  if (elt == 8 && !a->stack && (%s)(c - kernel_trail_arena) < (%s)1 << 38)" size size;
+    "    return kernel_trail_log(p, n);";
     "  if (kernel_trail_live_epoch == 0";
     "      || (c >= a->start && c + n <= a->end";
     "          && (a->fresh == kernel_trail_live_epoch";
