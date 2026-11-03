@@ -18,8 +18,21 @@ context of the innermost one).
   name with `\detokenize`, so the parent of `amsmath.sty` is in the line
   after `\usepackage{amsmath}`. The context of the level of a file
   (the call of `\usepackage`) should place it; not checked yet.
-- The tags of nodes and call sites, then the output (XDV op 250) and the
-  renderer.
+- The nodes (`INPUT_CLOCK_NODES`, on by default): native words carry a
+  tag per UTF-16 unit and their context, written before their glyphs as
+  operation 250 (`tools/xdv-strip-tags` removes them; the corpus compares
+  stripped outputs). Left:
+  - TFM character nodes (one word: only the tag of the plane of `mem`,
+    with the tags), rules, pictures, math glyphs (`GLYPH_NODE`);
+  - the renderer (texstation's `dvi-render/xdv`), and TeXpresso's own
+    reader of XDV (`src/dvi/dvi_interp.c`), which takes 250 for
+    TeX--XeT's `begin_reflect`, of one byte: it must learn the new form
+    (or the strip happens before it);
+  - glyphs, not text, are written (no clusters, without
+    `\XeTeXgenerateactualtext`): a renderer maps the runs, over the text,
+    to the glyphs by their order, approximately with ligatures;
+  - the log and the contexts, to resolve the tags: in the kernel, to be
+    served by TeXpresso to the renderer.
 - Cost, on stress (trail and clock in all): 0.54 s without tags, 0.575 s
   (+6.5%, +41 MB) with the tags but those of mem, 0.66 s (+22%, +64 MB)
   with all. The plane of mem is the time (a second cache line for each
