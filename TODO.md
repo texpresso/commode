@@ -27,10 +27,10 @@ This belongs with the propagation work: the tags of token lists live in
 
 ### Next
 
-- The stack of files: the `parent` of a log entry resuming a file after
-  a child copies that of the entry that opened it; check that climbing
-  the parents from any tag reaches the main file through the lines that
-  do the `\input`.
+- The parents of files are approximate after a lookahead: LaTeX's
+  `\usepackage` peeks at the next token (`\@ifnextchar`) and makes the file
+  name with `\detokenize`, so the parent of `amsmath.sty` is in the line
+  after `\usepackage{amsmath}`. The stack of macro calls would place it.
 - The tags of nodes and call sites, then the output (XDV op 250) and the
   renderer.
 - Cost: the inference spreads through `info` (which also holds
