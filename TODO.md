@@ -20,7 +20,12 @@ context of the innermost one).
   (the call of `\usepackage`) should place it; not checked yet.
 - The tags of nodes and call sites, then the output (XDV op 250) and the
   renderer.
-- Cost: the inference spreads through `info` (which also holds
-  pointers) to 88 globals; limiting it would cut the +15-20%.
+- Cost, on stress (trail and clock in all): 0.54 s without tags, 0.575 s
+  (+6.5%, +41 MB) with the tags but those of mem, 0.66 s (+22%, +64 MB)
+  with all. The plane of mem is the time (a second cache line for each
+  token read from a list, a second store logged by the trail for each
+  info stored); the plane of eqtb most of the memory (36 MB: it covers the
+  tables of the characters, which need no place; only the control
+  sequences do). Tags that reach no use are pruned (88 globals to 56).
 - The ICU and normalising input paths of the clock are not exercised by
   the corpus.

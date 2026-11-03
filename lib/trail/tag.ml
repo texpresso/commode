@@ -359,6 +359,36 @@ let rec carries t e = match e.e with
 let mark t l changed =
   if not (is_tagged t l) then (Hashtbl.replace t.tagged l (); changed := true)
 
+(* Over the programs of the kernel: [expr] on each expression of the
+   bodies, [ret f e] on each value [e] returned by the function [f], [init
+   v e] on each variable [v] initialized with [e] *)
+let iter_programs (programs : program list) ~expr ~ret ~init =
+  let init_decls = List.iter (function
+      | D_var {var; init = Some (I_expr e); _} -> init var e
+      | _ -> ()) in
+  let rec decls s = match s with
+    | S_decl ds -> init_decls ds
+    | S_block ss -> List.iter decls ss
+    | S_if (_, a, b) -> decls a; Option.iter decls b
+    | S_while (_, b) | S_do (b, _) | S_switch (_, b) | S_case (_, b)
+    | S_case_range (_, _, b) | S_default b | S_label (_, b) -> decls b
+    | S_for {init; body; _} -> decls init; decls body
+    | _ -> () in
+  List.iter (List.iter (function
+      | D_func {var; body; _} ->
+        iter_stmt expr (ret (sym var)) body;
+        decls body
+      | D_var {var; init = Some (I_expr e); _} -> init var e
+      | _ -> ())) programs
+
+(* The parameters of a direct call of an open function, with their
+   arguments *)
+let call_params t f args =
+  match callee f with
+  | Some v when Hashtbl.mem t.open_fns (sym v) ->
+    (try List.combine (Hashtbl.find t.defs (sym v)) args with Invalid_argument _ -> [])
+  | _ -> []
+
 (* The fixpoint of the tagged places over the programs of the kernel *)
 let infer t (programs : program list) =
   let changed = ref true in
@@ -367,45 +397,70 @@ let infer t (programs : program list) =
     | Var v when carries t rhs ->
       Option.iter (fun l -> mark t l changed) (loc_of_var t v)
     | _ -> () in
-  let visit_expr e = match e.e with
+  let expr e = match e.e with
     | Assign (None, lv, rhs) -> flow lv rhs
-    | Call (f, args) ->
-      begin match callee f with
-        | Some v when Hashtbl.mem t.open_fns (sym v) ->
-          let params = Hashtbl.find t.defs (sym v) in
-          (try
-             List.iter2 (fun p a ->
-                 if carries t a then
-                   Option.iter (fun l -> mark t l changed) (loc_of_var t p))
-               params args
-           with Invalid_argument _ -> ())
-        | _ -> ()
-      end
+    | Call (f, args) -> List.iter (fun (p, a) -> flow (var_expr p) a) (call_params t f args)
     | _ -> () in
-  let visit_decls = List.iter (function
-      | D_var {var; init = Some (I_expr e); _} -> flow (var_expr var) e
-      | _ -> ()) in
+  let ret f e = if Hashtbl.mem t.open_fns f && carries t e then mark t (Ret f) changed in
   while !changed do
     changed := false;
-    List.iter (List.iter (function
-        | D_func {var; body; _} ->
-          let fsym = sym var in
-          let ret e =
-            if Hashtbl.mem t.open_fns fsym && carries t e then mark t (Ret fsym) changed in
-          iter_stmt visit_expr ret body;
-          (* the declarations of the body *)
-          let rec decls s = match s with
-            | S_decl ds -> visit_decls ds
-            | S_block ss -> List.iter decls ss
-            | S_if (_, a, b) -> decls a; Option.iter decls b
-            | S_while (_, b) | S_do (b, _) | S_switch (_, b) | S_case (_, b)
-            | S_case_range (_, _, b) | S_default b | S_label (_, b) -> decls b
-            | S_for {init; body; _} -> decls init; decls body
-            | _ -> () in
-          decls body
-        | D_var {var; init = Some (I_expr e); _} -> flow (var_expr var) e
-        | _ -> ())) programs
+    iter_programs programs ~expr ~ret ~init:(fun v e -> flow (var_expr v) e)
   done
+
+(* The tagged places whose tags [e] may carry, as in [carries] (the tags of
+   fields are not places of the analysis) *)
+let rec sources t e acc = match e.e with
+  | Var v ->
+    (match loc_of_var t v with Some l when is_tagged t l -> l :: acc | _ -> acc)
+  | Cast {arg = a; _} | Unop ((Neg | Plus | Bitnot), a) -> sources t a acc
+  | Binop ((Add | Sub | Mul | Div | Mod | Shl | Shr | Band | Bor | Bxor), a, b) ->
+    sources t a (sources t b acc)
+  | Comma (_, b) -> sources t b acc
+  | Cond (_, a, b) -> sources t a (sources t b acc)
+  | Assign (_, lv, _) | Incdec (_, lv) -> sources t lv acc
+  | Call (f, _) ->
+    (match callee f with
+     | Some v when is_tagged t (Ret (sym v)) -> Ret (sym v) :: acc
+     | _ -> acc)
+  | _ -> acc
+
+(* Only the tags that may be used are kept: those of the places from which
+   a tag flows to a use (a store into a tagged field, the index of a store
+   into a place, an argument of kernel_tag_of), or of the variables
+   annotated as tagged. The others (the pointers read from a field that
+   also holds tokens) cost without being seen. *)
+let prune t (programs : program list) =
+  let into = Hashtbl.create 997 and live = Hashtbl.create 997 and work = ref [] in
+  let use l =
+    if is_tagged t l && not (Hashtbl.mem live l) then (Hashtbl.replace live l (); work := l :: !work) in
+  let uses e = List.iter use (sources t e []) in
+  let edge l e = if is_tagged t l then List.iter (fun s -> Hashtbl.add into l s) (sources t e []) in
+  let flow lv rhs = match lv.e with
+    | Var v -> Option.iter (fun l -> edge l rhs) (loc_of_var t v)
+    | _ -> () in
+  let expr e = match e.e with
+    | Assign (None, lv, rhs) ->
+      flow lv rhs;
+      (match field_access t lv with
+       | Some (b, i, Exact k, _, _) -> if b.b_fields.(k).f_place then uses i else uses rhs
+       | _ -> ())
+    | Call (f, args) ->
+      (match callee f with
+       | Some v when v.v_name = "kernel_tag_of" -> List.iter uses args
+       | _ -> List.iter (fun (p, a) -> flow (var_expr p) a) (call_params t f args))
+    | _ -> () in
+  iter_programs programs ~expr ~ret:(fun f e -> edge (Ret f) e)
+    ~init:(fun v e -> flow (var_expr v) e);
+  Hashtbl.iter (fun l () -> match l with
+      | Glob (Boundary.Ext n) when List.mem n t.a.tagged -> use l
+      | _ -> ()) t.tagged;
+  while !work <> [] do
+    let l = List.hd !work in
+    work := List.tl !work;
+    List.iter use (Hashtbl.find_all into l)
+  done;
+  let dead = Hashtbl.fold (fun l () acc -> if Hashtbl.mem live l then acc else l :: acc) t.tagged [] in
+  List.iter (Hashtbl.remove t.tagged) dead
 
 (* The names of the variables and functions that [programs] use *)
 let referenced_names (programs : program list) =
@@ -490,6 +545,7 @@ let analyze ~check (a : annotations) (programs : program list) ~outside_names =
       Hashtbl.replace t.bases (sym v) { b with b_fields = Array.append b.b_fields [|f|] })
     a.fields;
   infer t programs;
+  prune t programs;
   t
 
 let report oc t =
