@@ -29,6 +29,8 @@ let polls = ref []
 let annotations = ref None
 let resume = ref None
 let io = ref false
+let tags = ref None
+let tag_check = ref false
 
 let opts = Arg.align ([
     "-outside", Arg.Set in_outside,
@@ -61,6 +63,10 @@ let opts = Arg.align ([
     " Redirect the stdio and clock calls of the kernel to the restorable I/O of the runtime (with -trail)";
     "-annotations", Arg.String (fun f -> annotations := Some f),
     "FILE Annotations of the primitives, for the trail";
+    "-tags", Arg.String (fun f -> tags := Some f),
+    "FILE Carry tags with the values of the kernel, as annotated in FILE (with -trail)";
+    "-tag-check", Arg.Set tag_check,
+    " With -tags, tag the values with hashes of themselves, checked at each read";
   ] @ Cli.options)
 
 let elaborate ?flags ?contents path =
@@ -96,6 +102,26 @@ let () =
     { Boundary.path; name; program; kernel } in
   let tus = List.rev_map (unit ~kernel:true) !kernel
             @ List.rev_map (unit ~kernel:false) !outside in
+  if !tags <> None && !trail = None then
+    (prerr_endline "boundary: -tags needs -trail"; exit 2);
+  let tag_info, tus = match !tags with
+    | None -> None, tus
+    | Some f ->
+      let a = Trail.Tag.parse_annotations f in
+      let kernel = List.filter (fun (tu : Boundary.tu) -> tu.kernel) tus in
+      let outside = List.filter (fun (tu : Boundary.tu) -> not tu.kernel) tus in
+      let programs = List.map (fun (tu : Boundary.tu) -> tu.program) kernel in
+      let outside_names = Trail.Tag.referenced_names
+          (List.map (fun (tu : Boundary.tu) -> tu.program) outside) in
+      let t = Trail.Tag.analyze ~check:!tag_check a programs ~outside_names in
+      let programs = ref (Trail.Tag.transform t programs) in
+      Some t, List.map (fun (tu : Boundary.tu) ->
+          if tu.kernel then begin
+            let p = List.hd !programs in
+            programs := List.tl !programs;
+            { tu with program = p }
+          end else tu) tus
+  in
   if !io && !trail = None then
     (prerr_endline "boundary: -io needs -trail"; exit 2);
   if !resume <> None && !trail = None then
@@ -138,6 +164,7 @@ let () =
     | Some f -> with_out f (fun oc ->
         Boundary.report names oc t;
         if !trail <> None then Trail.Log.report ?annotations oc t;
+        Option.iter (Trail.Tag.report oc) tag_info;
         if chain <> [] then
           Printf.fprintf oc "\nResumable at %s, through %s\n" (Option.get !resume)
             (String.concat " -> " chain);

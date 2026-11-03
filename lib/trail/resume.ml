@@ -216,14 +216,19 @@ let rec map_decls hoisted s =
       end
     | _ -> Some (S_decl [d])
   in
+  (* the statements replacing a declaration, in the block of its scope *)
+  let decl_stmts ds = List.filter_map decl ds in
   match s with
   | S_decl ds ->
-    begin match List.filter_map decl ds with
+    begin match decl_stmts ds with
       | [] -> S_skip
       | [s] -> s
       | l -> S_block l
     end
-  | S_block ss -> S_block (List.map m ss)
+  | S_block ss ->
+    S_block (List.concat_map (function
+        | S_decl ds -> decl_stmts ds
+        | s -> [m s]) ss)
   | S_if (c, a, b) -> S_if (c, m a, Option.map m b)
   | S_while (c, b) -> S_while (c, m b)
   | S_do (b, c) -> S_do (m b, c)
