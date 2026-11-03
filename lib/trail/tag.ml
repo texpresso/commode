@@ -46,6 +46,11 @@
    - [field VAR PATH]: the field PATH (members separated by dots) of the
      elements of the array that VAR, a pointer variable, points to is
      tagged;
+   - [place VAR PATH]: as [field], but the tag stored is that of the index
+     of the element, where it is named (the place of a definition, for
+     the table of equivalents of TeX), and reading the field gives no tag;
+     [kernel_tag_at(lvalue)] is the tag of a place (or of a tagged
+     variable or field);
    - [outside FUNC...]: functions of the kernel called by code that the
      pass does not see (objects linked as they are): their parameters
      and results are not tagged, to keep their types.
@@ -59,7 +64,8 @@ open Typing.Types
 type annotations = {
   ambient : string;
   tagged : string list;
-  fields : (string * string list) list;
+  (* the fields, with whether they are places *)
+  fields : (string * string list * bool) list;
   outside : string list;
 }
 
@@ -74,7 +80,8 @@ let parse_annotations path =
       | [] -> ()
       | ["ambient"; v] -> ambient := Some v
       | "tagged" :: (_ :: _ as vs) -> tagged := List.rev_append vs !tagged
-      | ["field"; v; p] -> fields := (v, String.split_on_char '.' p) :: !fields
+      | ["field"; v; p] -> fields := (v, String.split_on_char '.' p, false) :: !fields
+      | ["place"; v; p] -> fields := (v, String.split_on_char '.' p, true) :: !fields
       | "outside" :: (_ :: _ as fs) -> outside := List.rev_append fs !outside
       | _ -> failwith (Printf.sprintf "%s:%d: invalid annotation" path (i + 1)));
   match !ambient with
@@ -210,7 +217,9 @@ let iter_stmt_exprs f s = iter_stmt_top f s
 (* The fields: the tagged fields of the elements of arrays, by the symbol of
    the variable pointing to them *)
 
-type field = { f_path : member list; f_offset : int; f_size : int }
+(* a place: the tag of a store is that of the index of the element (where
+   the element is named), not that of the value *)
+type field = { f_path : member list; f_offset : int; f_size : int; f_place : bool }
 
 type base = {
   b_name : string;
@@ -238,7 +247,7 @@ let resolve_path elt path =
       | _ -> failwith ("annotation field: not a structure before " ^ name)
   in
   let path, off, size = go elt 0 [] path in
-  { f_path = path; f_offset = off; f_size = size }
+  { f_path = path; f_offset = off; f_size = size; f_place = false }
 
 (* The analysis *)
 
@@ -331,7 +340,9 @@ let field_access t e = match decompose t e with
 let rec carries t e = match e.e with
   | Var v -> var_tagged t v
   | Member _ | Index _ ->
-    (match field_access t e with Some (_, _, Exact _, _, _) -> true | _ -> false)
+    (match field_access t e with
+     | Some (b, _, Exact k, _, _) -> not b.b_fields.(k).f_place
+     | _ -> false)
   | Cast {arg = a; _} | Unop ((Neg | Plus | Bitnot), a) -> carries t a
   | Binop ((Add | Sub | Mul | Div | Mod | Shl | Shr | Band | Bor | Bxor), a, b) ->
     carries t a || carries t b
@@ -467,12 +478,12 @@ let analyze ~check (a : annotations) (programs : program list) ~outside_names =
         failwith (Printf.sprintf "annotation tagged %s: not an integer variable of the kernel (defined: %b)"
                     name (Hashtbl.mem t.globals (sym v))))
     a.tagged;
-  List.iter (fun (name, path) ->
+  List.iter (fun (name, path, place) ->
       let v = find "field" name in
       let elt = match v.v_ty.desc with
         | Ptr e -> e
         | _ -> failwith ("annotation field " ^ name ^ ": not a pointer") in
-      let f = resolve_path elt path in
+      let f = { (resolve_path elt path) with f_place = place } in
       let b = match Hashtbl.find_opt t.bases (sym v) with
         | Some b -> b
         | None -> { b_name = name; b_elt = elt; b_fields = [||] } in
@@ -594,6 +605,7 @@ let rec tr t ctx ?(lv = false) e : expr * expr option =
     let b, i, acc, rebuild, _ = Option.get (field_access t e) in
     let i' = sub i in
     begin match acc with
+      | Exact k when b.b_fields.(k).f_place -> rebuild i', None
       | Exact k ->
         let pre, i'' = capture ctx i' in
         let e' = rebuild (match pre with [] -> i'' | p -> commas (p @ [i''])) in
@@ -713,9 +725,14 @@ and store t ctx e l rhs =
       | None -> plain ()
       | Some (b, i, acc, rebuild, elt) ->
         let bs = base_sym t b in
-        let pre, i' = capture ctx (fst (tr t ctx i)) in
+        let i0, ti = tr t ctx i in
+        let pre, i' = capture ctx i0 in
         let l' = rebuild i' in
         begin match acc with
+          | Exact k when b.b_fields.(k).f_place ->
+            (* the tag of the index *)
+            let tag = plane_lv ctx b bs i' k in
+            general pre l' (fun _ -> [assign tag (tag_or t ctx ti i')]) [], None
           | Other ->
             let x = { e with e = Assign (None, l', rhs') } in
             (match pre with [] -> x | p -> commas (p @ [x])), None
@@ -734,13 +751,32 @@ and store t ctx e l rhs =
           | Whole ->
             let ks = List.init (Array.length b.b_fields) Fun.id in
             begin match field_access t rhs with
-              | Some (b', j, Whole, rebuild', _) when b' == b ->
-                (* a copy of an element: its tags *)
+              | Some (b', j, Whole, rebuild', _) ->
+                (* a copy of an element: the tags of the fields of the same
+                   place (in check mode, the hash of a value from a place) *)
+                let bs' = base_sym t b' in
                 let pre', j' = capture ctx (fst (tr t ctx j)) in
                 let rhs'' = rebuild' j' in
-                let copies = List.map (fun k ->
-                    assign (plane_lv ctx b bs i' k) (plane_lv ctx b bs j' k)) ks in
-                commas (pre @ pre' @ copies @ [{ e with e = Assign (None, l', rhs'') }]), None
+                let source k =
+                  let f = b.b_fields.(k) in
+                  let found = ref None in
+                  Array.iteri (fun k' f' ->
+                      if f'.f_offset = f.f_offset && f'.f_size = f.f_size then found := Some (k', f'))
+                    b'.b_fields;
+                  match !found with
+                  | Some (k', f') when not (t.check && f'.f_place && not f.f_place) ->
+                    `Copy (plane_lv ctx b' bs' j' k')
+                  | _ -> `Fresh in
+                let copies = List.filter_map (fun k -> match source k with
+                    | `Copy x -> Some (assign (plane_lv ctx b bs i' k) x)
+                    | `Fresh -> None) ks in
+                let fresh = List.filter_map (fun k -> match source k with
+                    | `Copy _ -> None
+                    | `Fresh ->
+                      Some (assign (plane_lv ctx b bs i' k)
+                              (if t.check then hash (field_read b (elt i') k) else ambient ctx))) ks in
+                commas (pre @ pre' @ copies @ [{ e with e = Assign (None, l', rhs'') }] @ fresh
+                        @ (if fresh = [] then [] else [rebuild i'])), None
               | _ when t.check ->
                 general pre l' (fun _ -> [])
                   (List.map (fun k -> assign (plane_lv ctx b bs i' k) (hash (field_read b (elt i') k))) ks),
@@ -816,6 +852,25 @@ and call t ctx e f args =
 
 and call_ t ctx e f args =
   match callee f with
+  | Some v when v.v_name = "kernel_tag_at" ->
+    (* the tag stored for a place: a variable, or a field of an element *)
+    begin match args with
+      | [a] ->
+        let rec lvalue x = match x.e with Cast {arg; _} -> lvalue arg | _ -> x in
+        let l = lvalue a in
+        let tag = match l.e with
+          | Var v when var_tagged t v -> Some (var_expr (shadow v))
+          | Member _ | Index _ ->
+            (match field_access t l with
+             | Some (b, i, Exact k, _, _) ->
+               let pre, i' = capture ctx (fst (tr t ctx i)) in
+               let x = plane_lv ctx b (base_sym t b) i' k in
+               Some (match pre with [] -> x | p -> commas (p @ [x]))
+             | _ -> None)
+          | _ -> None in
+        cast e.ty (Option.value tag ~default:(int_const uint 0)), None
+      | _ -> failwith "kernel_tag_at: one argument"
+    end
   | Some v when v.v_name = "kernel_tag_of" ->
     begin match args with
       | [a] ->
