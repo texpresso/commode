@@ -17,6 +17,7 @@ let kernel = ref []
 let outside = ref []
 let in_outside = ref false
 let entries = ref []
+let also_entries = ref []
 let names = ref Boundary.default_names
 let report = ref None
 let header = ref None
@@ -39,6 +40,8 @@ let opts = Arg.align ([
     " Forget the -I, -iquote, -D and -U options given so far, for the units that follow";
     "-entry", Arg.String (fun e -> entries := e :: !entries),
     "NAME Entry point of the kernel (default: the symbols used outside)";
+    "-also-entry", Arg.String (fun e -> also_entries := e :: !also_entries),
+    "NAME Entry point of the kernel, besides the others (a function only a driver calls)";
     "-prefix", Arg.String (fun p -> names := { !names with prefix = p }),
     "STRING Prefix of the primitives (default: prim_)";
     "-setter-prefix", Arg.String (fun p -> names := { !names with setter_prefix = p }),
@@ -145,7 +148,7 @@ let () =
           end else tu) tus
   in
   let runtime = if !trail <> None then Trail.Log.is_runtime else fun _ -> false in
-  let t = Boundary.analyze ~entries:(List.rev !entries) ~runtime tus in
+  let t = Boundary.analyze ~entries:(List.rev !entries) ~also:(List.rev !also_entries) ~runtime tus in
   List.iter (fun f ->
       if not (Hashtbl.mem t.nodes (Boundary.Ext f)) then
         (Printf.eprintf "boundary: -poll %s: not a function of the kernel\n" f; exit 2))

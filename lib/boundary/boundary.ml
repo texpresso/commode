@@ -258,7 +258,7 @@ let scan_unit accessed tu f =
 
 let add_user users name = if List.mem name users then users else name :: users
 
-let analyze ?(entries = []) ?(runtime = fun _ -> false) (tus : tu list) =
+let analyze ?(entries = []) ?(also = []) ?(runtime = fun _ -> false) (tus : tu list) =
   let accessed = Hashtbl.create 97 in
   let nodes = Hashtbl.create 997 in
   let outside_defs = Hashtbl.create 97 in
@@ -392,6 +392,11 @@ let analyze ?(entries = []) ?(runtime = fun _ -> false) (tus : tu list) =
           | _ -> acc) nodes []
       |> List.sort compare
   in
+  (* entry points besides those (functions only a driver calls) *)
+  let entries = entries @ List.filter (fun e ->
+      if not (Hashtbl.mem nodes (Ext e)) then
+        failwith (Printf.sprintf "entry point '%s' is not defined by the kernel" e);
+      not (List.mem e entries)) also in
   let reachable = Hashtbl.create 997 in
   let prims = Hashtbl.create 97 in
   let rec visit s =
