@@ -356,7 +356,11 @@ extern long kernel_trail_countdown;
 static void **marks_snapshot;
 /* the states of the outside, at each checkpoint */
 static void **marks_outside;
-static const struct kernel_trail_outside *outside;
+/* the outsides attached, in order; with several, their states at a
+   checkpoint are an array */
+enum { MAX_OUTSIDES = 4 };
+static const struct kernel_trail_outside *outsides[MAX_OUTSIDES];
+static int outside_count;
 int kernel_trail_suspended;
 static uint32_t epoch = 1;
 /* the epoch while a checkpoint is live, 0 otherwise: read by the fast
@@ -1774,7 +1778,40 @@ static void arena_free(void *p)
 void kernel_trail_attach(const struct kernel_trail_outside *o)
 {
   if (depth > 0) fail("attaching an outside while a checkpoint is live");
-  outside = o;
+  for (int i = 0; i < outside_count; i++)
+    if (outsides[i] == o) return;
+  if (outside_count == MAX_OUTSIDES) fail("too many outsides");
+  outsides[outside_count++] = o;
+}
+
+static void *outside_save(void)
+{
+  if (outside_count == 0) return NULL;
+  if (outside_count == 1) return outsides[0]->save();
+  void **s = xrealloc(NULL, outside_count * sizeof *s);
+  for (int i = 0; i < outside_count; i++) s[i] = outsides[i]->save();
+  return s;
+}
+
+static void outside_restore(void *saved)
+{
+  if (outside_count == 1) outsides[0]->restore(saved);
+  else for (int i = 0; i < outside_count; i++) outsides[i]->restore(((void **)saved)[i]);
+}
+
+static void outside_release(void *saved)
+{
+  if (outside_count == 1) outsides[0]->release(saved);
+  else if (outside_count > 1) {
+    for (int i = outside_count; i-- > 0;) outsides[i]->release(((void **)saved)[i]);
+    free(saved);
+  }
+}
+
+static void outside_settled(void)
+{
+  for (int i = 0; i < outside_count; i++)
+    if (outsides[i]->settled) outsides[i]->settled();
 }
 
 /* Release the snapshots and the states of the outside at checkpoints [c]
@@ -1783,7 +1820,7 @@ static void release_outside(size_t c)
 {
   for (size_t k = depth; k > c; k--) {
     free_snapshot(marks_snapshot[k - 1]);
-    if (outside) outside->release(marks_outside[k - 1]);
+    outside_release(marks_outside[k - 1]);
   }
 }
 
@@ -1824,7 +1861,7 @@ kernel_checkpoint_t kernel_trail_checkpoint(void)
   marks_kcut[depth] = kcut_len;
   marks_countdown[depth] = kernel_trail_countdown;
   marks_suspended[depth] = kernel_trail_suspended;
-  marks_outside[depth] = outside ? outside->save() : NULL;
+  marks_outside[depth] = outside_save();
   memcpy(&marks_classes[depth * CLASSES], classes, sizeof classes);
   marks_gen[depth] = ++gen;
   marks[depth++] = length;
@@ -1906,7 +1943,7 @@ void kernel_trail_backtrack(kernel_checkpoint_t c)
   undo_cuts(marks_kcut[c]);
   memcpy(classes, &marks_classes[c * CLASSES], sizeof classes);
   restore_snapshot(marks_snapshot[c]);
-  if (outside) outside->restore(marks_outside[c]);
+  if (outside_count) outside_restore(marks_outside[c]);
   for (size_t k = 0; k < gap_count; k++) {
     size_t i, j;
     gap_range(&gaps[k], &i, &j);
@@ -1926,7 +1963,7 @@ void kernel_trail_release(kernel_checkpoint_t c)
   release_outside(c);
   depth = c;
   if (depth > 0) return;
-  if (outside && outside->settled) outside->settled();
+  outside_settled();
   kernel_trail_live_epoch = 0;
   kernel_trail_live_gen = 0;
   for (size_t k = 0; k < length; k++)
@@ -2074,7 +2111,7 @@ static void compact(const unsigned char *dropped)
   for (size_t j = 0; j < depth; j++) {
     if (dropped[j]) {
       free_snapshot(marks_snapshot[j]);
-      if (outside) outside->release(marks_outside[j]);
+      outside_release(marks_outside[j]);
       continue;
     }
 #define MOVE(m, n) memmove(&(m)[d * (n)], &(m)[j * (n)], (n) * sizeof *(m))

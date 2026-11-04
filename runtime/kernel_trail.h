@@ -77,7 +77,9 @@ struct kernel_trail_outside {
   void (*release)(void *saved);
   void (*settled)(void);
 };
-/* Attach an outside, before the first checkpoint; [o] is not copied */
+/* Attach an outside, before the first checkpoint; [o] is not copied.
+   Several can be attached (up to 4, each once): their states are saved
+   and restored in the order of attachment */
 void kernel_trail_attach(const struct kernel_trail_outside *o);
 
 /* A hash of the memory of the kernel, to check backtracking */
