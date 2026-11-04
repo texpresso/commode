@@ -15,40 +15,91 @@
 void *kernel_trail_malloc(size_t n);
 void kernel_trail_free(void *p);
 
+static struct kernel_trail_plane *header(void *tags)
+{
+  return (struct kernel_trail_plane *)((char *)tags - offsetof(struct kernel_trail_plane, tags));
+}
+
+static void *alloc(size_t n)
+{
+  void *p = kernel_trail_malloc(n);
+  if (!p) {
+    fprintf(stderr, "kernel_tag: out of memory for %zu bytes of tags\n", n);
+    abort();
+  }
+  return kernel_trail_store(p, n);
+}
+
 /* The plane of the tags of [base], the block of [bytes] bytes just
    allocated, of elements of [elt] bytes with [k] tagged fields each, for
    the variable [var] that points at the tags of [old]: zero, or the tags
-   of [old] if [keep] (a reallocation). Freed for no bytes. */
+   of [old] if [keep] (a reallocation); [sparse], by chunks. Freed for no
+   bytes. */
 void *kernel_trail_tag_plane(void *var, void *old, void *base, size_t bytes, size_t elt,
-                             size_t k, int keep)
+                             size_t k, int keep, int sparse)
 {
-  struct kernel_trail_plane *o = old
-    ? (struct kernel_trail_plane *)((char *)old - offsetof(struct kernel_trail_plane, tags)) : NULL;
+  struct kernel_trail_plane *o = old ? header(old) : NULL;
   void *r = NULL;
   kernel_trail_plane_register(var);
+  size_t kept = 0;
   if (bytes) {
-    size_t n = (bytes + elt - 1) / elt * k * sizeof(unsigned);
-    struct kernel_trail_plane *p = kernel_trail_malloc(sizeof *p + n);
-    if (!p) {
-      fprintf(stderr, "kernel_tag: out of memory for a plane of %zu bytes\n", n);
-      abort();
-    }
-    p = kernel_trail_store(p, sizeof *p + n);
+    size_t elts = (bytes + elt - 1) / elt, chunk = sparse ? KERNEL_TRAIL_TAG_CHUNK : 0;
+    size_t n = sparse ? (elts + chunk - 1) / chunk * sizeof(unsigned *) : elts * k * sizeof(unsigned);
+    struct kernel_trail_plane *p = alloc(sizeof *p + n);
     p->bytes = n;
     p->base = base;
     p->base_bytes = bytes;
     p->elt = (unsigned)elt;
     p->k = (unsigned)k;
-    size_t kept = 0;
-    if (keep && o) {
+    p->chunk = (unsigned)chunk;
+    p->pad = 0;
+    if (keep && o && o->chunk == chunk) {
+      /* the chunks move to the new directory */
       kept = o->bytes < n ? o->bytes : n;
       memcpy(p->tags, o->tags, kept);
     }
     memset((char *)p->tags + kept, 0, n - kept);
     r = p->tags;
   }
-  if (o) kernel_trail_free(o);
+  if (o) {
+    if (o->chunk) {
+      unsigned **dir = (unsigned **)o->tags;
+      for (size_t c = kept / sizeof *dir; c < o->bytes / sizeof *dir; c++)
+        if (dir[c]) kernel_trail_free(dir[c]);
+    }
+    kernel_trail_free(o);
+  }
   return r;
+}
+
+/* The tag [i] (the element times the tags of an element, plus the field)
+   of the sparse plane [tags]: read, and stored, its chunk made by the
+   store of a tag other than zero */
+unsigned kernel_trail_tag_get(unsigned *tags, long long i)
+{
+  struct kernel_trail_plane *h = header(tags);
+  size_t per = (size_t)h->chunk * h->k;
+  unsigned *c = ((unsigned **)tags)[(size_t)i / per];
+  return c ? c[(size_t)i % per] : 0;
+}
+
+static size_t chunks;
+
+unsigned kernel_trail_tag_set(unsigned *tags, long long i, unsigned v)
+{
+  struct kernel_trail_plane *h = header(tags);
+  unsigned **dir = (unsigned **)tags;
+  size_t per = (size_t)h->chunk * h->k, c = (size_t)i / per;
+  if (!dir[c]) {
+    if (!v) return v;
+    unsigned *p = alloc(per * sizeof *p);
+    memset(p, 0, per * sizeof *p);
+    kernel_trail_store(&dir[c], sizeof *dir);
+    dir[c] = p;
+    if (getenv("KERNEL_TAG_CHUNKS") && ++chunks % 64 == 0)
+      fprintf(stderr, "kernel_tag: %zu chunks\n", chunks);
+  }
+  return dir[c][(size_t)i % per] = v;
 }
 
 /* Check mode */

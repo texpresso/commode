@@ -18,9 +18,18 @@
    all checkpoints are released. */
 
 #include <limits.h>
+#ifdef _WIN32
+#include <windows.h>
 #include <malloc.h>
+#else
 #include <sys/mman.h>
 #include <sys/resource.h>
+#ifdef __APPLE__
+#include <malloc/malloc.h>
+#else
+#include <malloc.h>
+#endif
+#endif
 #include <setjmp.h>
 #include <stdarg.h>
 #include <stdatomic.h>
@@ -86,7 +95,12 @@ static size_t cache[CACHE] = { SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX };
 
 /* The arena, where the kernel allocates its blocks (see Allocation), in
    slabs; the other regions, the variables of the kernel, by page */
-#define ARENA_SIZE ((size_t)1 << 38)
+/* its size, reserved: smaller for valgrind (the same for the runtime and
+   the transformed kernel) */
+#ifndef KERNEL_TRAIL_ARENA_BITS
+#define KERNEL_TRAIL_ARENA_BITS 38
+#endif
+#define ARENA_SIZE ((size_t)1 << KERNEL_TRAIL_ARENA_BITS)
 #define GRANULE_BITS 4
 static char *arena, *arena_top;
 /* The stamps of the words of the arena, at a fixed offset: the fast path
@@ -339,11 +353,108 @@ kernel_trail_gen_t kernel_trail_live_gen;
 static size_t renumbered, packed;
 static int registered;
 
-static void *reserve(size_t n)
+/* Memory reserved, then committed as it is used: the trail, the spill,
+   the arena and its tables take address ranges of their full size at
+   once, so that they never move, and their pages are made usable on
+   demand, in steps of COMMIT_STEP (2 MB, a huge page). The reservation
+   counts against no limit (no overcommit is assumed), and the pages
+   committed are released by decommitting. POSIX: mmap PROT_NONE, then
+   mprotect; Windows: VirtualAlloc MEM_RESERVE, then MEM_COMMIT. On Linux
+   the ranges are advised to be backed by huge pages, a hint. */
+#define COMMIT_STEP ((size_t)2 << 20)
+struct space { char *base; size_t reserved, committed; };
+static struct space trail_space, spill_space;
+
+static void *vm_reserve(size_t n)
 {
-  void *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-  if (p == MAP_FAILED) fail("cannot map the trail");
-  return p;
+#ifdef _WIN32
+  return VirtualAlloc(NULL, n, MEM_RESERVE, PAGE_NOACCESS);
+#else
+  void *p = mmap(NULL, n, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  return p == MAP_FAILED ? NULL : p;
+#endif
+}
+
+static void vm_advise(void *p, size_t n)
+{
+#if defined(MADV_HUGEPAGE)
+  madvise(p, n, MADV_HUGEPAGE);
+#else
+  (void)p, (void)n;
+#endif
+}
+
+static int vm_commit(void *p, size_t n)
+{
+#ifdef _WIN32
+  return VirtualAlloc(p, n, MEM_COMMIT, PAGE_READWRITE) != NULL;
+#else
+  return mprotect(p, n, PROT_READ | PROT_WRITE) == 0;
+#endif
+}
+
+static void vm_decommit(void *p, size_t n)
+{
+#ifdef _WIN32
+  VirtualFree(p, n, MEM_DECOMMIT);
+#else
+  /* the pages dropped, the range reserved again */
+  if (mmap(p, n, PROT_NONE, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == MAP_FAILED)
+    fail("cannot decommit memory");
+  vm_advise(p, n);
+#endif
+}
+
+/* Reserve [n] bytes for [s], aligned on COMMIT_STEP */
+static void *space_reserve(struct space *s, size_t n, const char *what)
+{
+  char *p = vm_reserve(n + COMMIT_STEP);
+  if (!p) {
+    fprintf(stderr, "kernel_trail: cannot reserve the %s\n", what);
+    fail("cannot reserve memory");
+  }
+  s->base = (char *)(((uintptr_t)p + COMMIT_STEP - 1) & ~(uintptr_t)(COMMIT_STEP - 1));
+  s->reserved = n;
+  s->committed = 0;
+  vm_advise(s->base, n);
+  return s->base;
+}
+
+static void space_grow(struct space *s, size_t n)
+{
+  if (n > s->reserved) fail("out of reserved memory");
+  size_t m = (n + COMMIT_STEP - 1) & ~(COMMIT_STEP - 1);
+  if (m > s->reserved) m = s->reserved;
+  if (!vm_commit(s->base + s->committed, m - s->committed)) fail("out of memory");
+  s->committed = m;
+}
+
+/* The first [n] bytes of [s] usable */
+static inline void space_commit(struct space *s, size_t n)
+{
+  if (n > s->committed) space_grow(s, n);
+}
+
+/* The pages of [s] after its first [n] bytes given back */
+static void space_decommit(struct space *s, size_t n)
+{
+  size_t m = (n + COMMIT_STEP - 1) & ~(COMMIT_STEP - 1);
+  if (m < s->committed) {
+    vm_decommit(s->base + m, s->committed - m);
+    s->committed = m;
+  }
+}
+
+/* The size of a block of the C library's allocator */
+static size_t usable_size(void *p)
+{
+#if defined(_WIN32)
+  return _msize(p);
+#elif defined(__APPLE__)
+  return malloc_size(p);
+#else
+  return malloc_usable_size(p);
+#endif
 }
 
 /* Give the pages of the trail and the spill after their first [n] entries
@@ -351,18 +462,21 @@ static void *reserve(size_t n)
 static void shrink(size_t n, size_t spill_n)
 {
   if (!trail) return;
-  size_t a = (n * sizeof *trail + 4095) & ~(size_t)4095, b = (length * sizeof *trail + 4095) & ~(size_t)4095;
-  if (b > a) madvise((char *)trail + a, b - a, MADV_DONTNEED);
-  a = (spill_n + 4095) & ~(size_t)4095, b = (spill_len + 4095) & ~(size_t)4095;
-  if (b > a) madvise(spill + a, b - a, MADV_DONTNEED);
+  space_decommit(&trail_space, n * sizeof *trail);
+  space_decommit(&spill_space, spill_n);
   length = n;
   spill_len = spill_n;
 }
 
 static void push(enum kind kind, void *addr, uint32_t len)
 {
-  if (!trail) trail = reserve(TRAIL_SIZE), spill = reserve(SPILL_SIZE);
-  if ((length + 1) * sizeof *trail > TRAIL_SIZE) fail("the trail is full");
+  if (!trail)
+    trail = space_reserve(&trail_space, TRAIL_SIZE, "trail"),
+    spill = space_reserve(&spill_space, SPILL_SIZE, "spill");
+  if ((length + 1) * sizeof *trail > trail_space.committed) {
+    if ((length + 1) * sizeof *trail > TRAIL_SIZE) fail("the trail is full");
+    space_commit(&trail_space, (length + 1) * sizeof *trail);
+  }
   struct entry *e = &trail[length++];
   e->head = (uint64_t)(uintptr_t)addr | (uint64_t)kind << 48 | (uint64_t)len << 52;
   e->old = 0;
@@ -373,6 +487,7 @@ static void push_range(void *addr, size_t len)
 {
   push(RANGE, addr, 0);
   if (spill_len + sizeof len + len > SPILL_SIZE) fail("the spill is full");
+  space_commit(&spill_space, spill_len + sizeof len + len);
   trail[length - 1].old = spill_len;
   memcpy(spill + spill_len, &len, sizeof len);
   memcpy(spill + spill_len + sizeof len, addr, len);
@@ -394,6 +509,82 @@ static inline __attribute__((always_inline)) void stamp_set(void *stamps, size_t
   if (width == 4) ((uint32_t *)stamps)[k] = v;
   else ((kernel_trail_gen_t *)stamps)[k] = (kernel_trail_gen_t)v;
 }
+
+#ifdef KERNEL_TRAIL_STATS
+/* The words logged, by what they were at the checkpoint, for TeX's mem
+   (the kernel's variables, if linked): its lower part (variable-size
+   nodes, the free ring), the gap between them, the upper part (one-word
+   nodes: tokens, characters, the free list avail); and eqtb, the save
+   stack, the rest. */
+#include <stdint.h>
+extern void *mem __attribute__((weak)), *eqtb __attribute__((weak)),
+  *save_stack __attribute__((weak));
+extern int32_t avail __attribute__((weak)), rover __attribute__((weak)),
+  hi_mem_min __attribute__((weak)), lo_mem_max __attribute__((weak)),
+  mem_end __attribute__((weak));
+static unsigned char *st_free;  /* by word of mem: free at the checkpoint */
+static int32_t st_lo, st_hi, st_end;
+enum { ST_LO_LIVE, ST_LO_FREE, ST_GAP, ST_HI_LIVE, ST_HI_FREE, ST_EQTB, ST_SAVE, ST_OTHER, ST_N };
+static const char *st_names[ST_N] = { "mem lower, live", "mem lower, free ring", "mem gap",
+  "mem upper, live", "mem upper, free list", "eqtb", "save_stack", "other" };
+static unsigned long long st_words[ST_N], st_entries[ST_N], st_checkpoints;
+static int st_reporting;
+
+static void st_report(void)
+{
+  unsigned long long w = 0, e = 0;
+  for (int k = 0; k < ST_N; k++) w += st_words[k], e += st_entries[k];
+  fprintf(stderr, "trail stats: %llu checkpoints, %llu words logged in %llu entries\n",
+          st_checkpoints, w, e);
+  for (int k = 0; k < ST_N; k++)
+    fprintf(stderr, "trail stats:   %-22s %10llu words %5.1f%%  %10llu entries\n", st_names[k],
+            st_words[k], w ? 100.0 * st_words[k] / w : 0, st_entries[k]);
+}
+
+static void st_checkpoint(void)
+{
+  if (!st_reporting) st_reporting = 1, atexit(st_report);
+  st_checkpoints++;
+  if (!&mem || !mem) return;
+  int32_t (*m)[2] = mem;  /* b32.s0, b32.s1 */
+  st_lo = lo_mem_max, st_hi = hi_mem_min, st_end = mem_end;
+  free(st_free);
+  st_free = calloc((size_t)st_end + 1, 1);
+  for (int32_t p = avail; p > 0 && p <= st_end; p = m[p][1]) st_free[p] = 1;
+  int32_t p = rover;
+  if (p > 0) do {
+    for (int32_t q = p; q < p + m[p][0] && q <= st_end; q++) st_free[q] = 1;
+    p = m[p + 1][1];
+  } while (p != rover && p > 0);
+}
+
+static void st_logged(uintptr_t from, uintptr_t to)
+{
+  int k = ST_OTHER;
+  uintptr_t m = &mem ? (uintptr_t)mem : 0;
+  if (m && st_free && from >= m && from < m + ((uintptr_t)st_end + 1) * 8) {
+    for (uintptr_t a = from & ~(uintptr_t)7; a < to; a += 8) {
+      size_t i = (a - m) / 8;
+      int c = i < (size_t)st_lo ? (st_free[i] ? ST_LO_FREE : ST_LO_LIVE)
+        : i < (size_t)st_hi ? ST_GAP : i <= (size_t)st_end ? (st_free[i] ? ST_HI_FREE : ST_HI_LIVE)
+        : ST_OTHER;
+      st_words[c]++;
+      if (a == (from & ~(uintptr_t)7)) st_entries[c]++;
+    }
+    return;
+  }
+  if (&eqtb && from >= (uintptr_t)eqtb && from < (uintptr_t)eqtb + 9541459 * 8) k = ST_EQTB;
+  else if (&save_stack && save_stack && from >= (uintptr_t)save_stack
+           && from < (uintptr_t)save_stack + (1 << 20)) k = ST_SAVE;
+  st_words[k] += (to - from + 7) / 8;
+  st_entries[k]++;
+}
+#define ST_LOGGED(f, t) st_logged(f, t)
+#define ST_CHECKPOINT() st_checkpoint()
+#else
+#define ST_LOGGED(f, t) ((void)0)
+#define ST_CHECKPOINT() ((void)0)
+#endif
 
 /* Log the words of [p, p + n) in the region [start, end), of words stamped
    by [stamps] with [current] */
@@ -417,6 +608,7 @@ static inline __attribute__((always_inline)) void log_stamped(uintptr_t a, size_
     while (r <= last && stamp_get(stamps, r - base, width) != current) stamp_set(stamps, r++ - base, width, current);
     uintptr_t from = w << 3 > start ? w << 3 : start;
     uintptr_t to = r << 3 < end ? r << 3 : end;
+    ST_LOGGED(from, to);
     if (r - w == 1) push(WORD, (void *)from, (uint32_t)(to - from));
     else push_range((void *)from, to - from);
     logged += r - w;
@@ -573,7 +765,16 @@ static void log_planes(uintptr_t a, size_t n)
     if (a + n <= b || a >= b + h->base_bytes) continue;
     uintptr_t lo = a < b ? b : a, hi = a + n > b + h->base_bytes ? b + h->base_bytes : a + n;
     size_t i = (lo - b) / h->elt, j = (hi - 1 - b) / h->elt + 1;
-    kernel_trail_store(tags + i * h->k, (j - i) * h->k * sizeof *tags);
+    if (!h->chunk) {
+      kernel_trail_store(tags + i * h->k, (j - i) * h->k * sizeof *tags);
+      continue;
+    }
+    unsigned **dir = (unsigned **)tags;
+    for (size_t c = i / h->chunk; c <= (j - 1) / h->chunk; c++) {
+      if (!dir[c]) continue;
+      size_t i0 = c * h->chunk, l = i > i0 ? i : i0, m = j < i0 + h->chunk ? j : i0 + h->chunk;
+      kernel_trail_store(dir[c] + (l - i0) * h->k, (m - l) * h->k * sizeof *tags);
+    }
   }
 }
 
@@ -644,6 +845,107 @@ static void mark_stacks(size_t d)
     else if (!arena_block(a, &b, &e, &c)) b = 0;
     marks_stacks[d * stack_count + k] = (struct stack_mark){ b, stack_dead(&stacks[k]) };
   }
+}
+
+/* The gaps (annotation [gap VAR LO HI]): the elements of the array at
+   [var] of indices strictly between the integers at [lo] and [hi] are
+   dead, and the gap only shrinks (TeX's mem, between its two parts: the
+   words taken from it later are dead at the checkpoints before). Their
+   words in the arena are stamped as logged at each checkpoint and
+   backtrack: the stores into them are not logged. A backtrack clears the
+   elements taken from the gap since its checkpoint, never written before
+   (with their tags); its gap covers those of the later checkpoints, so
+   that their stamps, of generations undone, are overwritten. The gap is
+   not hashed, nor its tags. */
+static struct gap {
+  char **var;
+  void *lo, *hi;
+  size_t size, elt;
+} *gaps;
+static size_t gap_count;
+
+void kernel_trail_gap(void *var, void *lo, void *hi, size_t size, size_t elt)
+{
+  if (depth > 0) fail("registering a gap while a checkpoint is live");
+  gaps = xrealloc(gaps, (gap_count + 1) * sizeof *gaps);
+  gaps[gap_count++] = (struct gap){ var, lo, hi, size, elt };
+}
+
+static long long read_int(const void *p, size_t size)
+{
+  switch (size) {
+    case 1: return *(const signed char *)p;
+    case 2: return *(const short *)p;
+    case 4: return *(const int *)p;
+    default: return *(const long long *)p;
+  }
+}
+
+/* The elements [*i, *j) of gap [g], none if empty */
+static void gap_range(const struct gap *g, size_t *i, size_t *j)
+{
+  long long lo = read_int(g->lo, g->size) + 1, hi = read_int(g->hi, g->size);
+  if (lo < 0) lo = 0;
+  *i = (size_t)lo, *j = hi > lo ? (size_t)hi : (size_t)lo;
+}
+
+/* The elements [i, j) of gap [g] cleared, with their tags: taken from
+   the gap since the checkpoint of a backtrack, they had never been
+   written */
+static void clear_gap(const struct gap *g, size_t i, size_t j)
+{
+  char *b = *g->var;
+  if (!b || j <= i) return;
+  memset(b + i * g->elt, 0, (j - i) * g->elt);
+  for (size_t q = 0; q < plane_count; q++) {
+    unsigned *tags = *planes[q];
+    if (!tags) continue;
+    struct kernel_trail_plane *h =
+      (struct kernel_trail_plane *)((char *)tags - offsetof(struct kernel_trail_plane, tags));
+    if (h->base == b && !h->chunk) memset(tags + i * h->k, 0, (j - i) * h->k * sizeof *tags);
+  }
+}
+
+static void stamp_gaps(void)
+{
+  for (size_t k = 0; k < gap_count; k++) {
+    uintptr_t b = (uintptr_t)*gaps[k].var;
+    size_t i, j;
+    gap_range(&gaps[k], &i, &j);
+    if (!b || !in_arena((void *)b)) continue;
+    /* the whole words inside */
+    uintptr_t from = (b + i * gaps[k].elt + 7) & ~(uintptr_t)7, to = (b + j * gaps[k].elt) & ~(uintptr_t)7;
+    if (to > from) fill_gens(from, to - from, gen);
+  }
+}
+
+/* The dead bytes [*sa, *sb) of the block [start, end), as offsets: of a
+   gap, or of the tags of its elements in their plane */
+static int gap_skip(uintptr_t start, uintptr_t end, size_t *sa, size_t *sb)
+{
+  for (size_t k = 0; k < gap_count; k++) {
+    uintptr_t b = (uintptr_t)*gaps[k].var;
+    size_t i, j;
+    if (!b) continue;
+    gap_range(&gaps[k], &i, &j);
+    if (j <= i) continue;
+    if (b >= start && b < end) {
+      *sa = b - start + i * gaps[k].elt, *sb = b - start + j * gaps[k].elt;
+      return 1;
+    }
+    for (size_t q = 0; q < plane_count; q++) {
+      unsigned *tags = *planes[q];
+      if (!tags) continue;
+      struct kernel_trail_plane *h =
+        (struct kernel_trail_plane *)((char *)tags - offsetof(struct kernel_trail_plane, tags));
+      if ((uintptr_t)h->base != b || h->chunk || (uintptr_t)tags < start || (uintptr_t)tags >= end)
+        continue;
+      *sa = (uintptr_t)tags - start + i * h->k * sizeof *tags;
+      *sb = (uintptr_t)tags - start + j * h->k * sizeof *tags;
+      return 1;
+    }
+  }
+  return 0;
 }
 
 /* The element sizes and stamps of the blocks of the arena used as arrays
@@ -923,44 +1225,55 @@ static int running;
    block is logged whole if it is NEEDED; otherwise only its link is, the
    rest of it is stamped as new. It is zeroed. */
 
-/* The main stack, from its mapping and its limit of growth, clipped to the
-   mappings below it */
+/* The span of the C stack, for the fast path: from the frame here, half
+   of the limit of growth below (at most 64 MB), the frames of the calls
+   into the kernel above (256 KB); a store elsewhere in the stack only
+   takes the slow path. Called at the first allocation, near the bottom of
+   the stack. Windows: the limits of the thread's stack. */
 static void stack_span(void)
 {
-  FILE *f = fopen("/proc/self/maps", "r");
-  if (!f) return;
-  unsigned long start, end, s_start = 0, s_end = 0, below = 0;
-  char line[512];
-  while (fgets(line, sizeof line, f))
-    if (sscanf(line, "%lx-%lx", &start, &end) == 2 && strstr(line, "[stack]"))
-      s_start = start, s_end = end;
-  rewind(f);
-  while (fgets(line, sizeof line, f))
-    if (sscanf(line, "%lx-%lx", &start, &end) == 2 && end <= s_start && end > below)
-      below = end;
-  fclose(f);
-  if (!s_end) return;
-  struct rlimit rl;
-  unsigned long size = getrlimit(RLIMIT_STACK, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY
-    ? rl.rlim_cur : s_end - below;
-  unsigned long lo = s_end - size > below && s_end > size ? s_end - size : below;
+#ifdef _WIN32
+  ULONG_PTR lo, hi;
+  GetCurrentThreadStackLimits(&lo, &hi);
   kernel_trail_stack_lo = (char *)lo;
-  kernel_trail_stack_size = s_end - lo;
+  kernel_trail_stack_size = hi - lo;
+#else
+  char here;
+  uintptr_t h = (uintptr_t)&here;
+  struct rlimit rl;
+  size_t below = (size_t)8 << 20, above = (size_t)256 << 10;
+  if (getrlimit(RLIMIT_STACK, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY) below = rl.rlim_cur;
+  below /= 2;
+  if (below > (size_t)64 << 20) below = (size_t)64 << 20;
+  kernel_trail_stack_lo = (char *)(h - below);
+  kernel_trail_stack_size = below + above;
+#endif
 }
+
+static struct space arena_space, shadow_space, slabs_space, bits_space, bit_stamps_space, vol_bits_space;
 
 static void arena_map(void)
 {
   if (arena) return;
   stack_span();
-  void *m = mmap(NULL, ARENA_SIZE, PROT_READ | PROT_WRITE,
-                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-  if (m == MAP_FAILED) fail("cannot map the arena");
-  arena = arena_top = kernel_trail_arena = m;
-  kernel_trail_shadow = reserve((ARENA_SIZE >> 3) * sizeof *kernel_trail_shadow);
-  slabs = reserve((ARENA_SIZE >> SLAB_BITS) * sizeof *slabs);
-  bits = reserve(BITS_SIZE);
-  bit_stamps = reserve(BITS_SIZE / 8 * sizeof *bit_stamps);
-  vol_bits = reserve(BITS_SIZE / 2);
+  arena = arena_top = kernel_trail_arena = space_reserve(&arena_space, ARENA_SIZE, "arena");
+  kernel_trail_shadow = space_reserve(&shadow_space, (ARENA_SIZE >> 3) * sizeof *kernel_trail_shadow, "shadow");
+  slabs = space_reserve(&slabs_space, (ARENA_SIZE >> SLAB_BITS) * sizeof *slabs, "slabs");
+  bits = space_reserve(&bits_space, BITS_SIZE, "bits");
+  bit_stamps = space_reserve(&bit_stamps_space, BITS_SIZE / 8 * sizeof *bit_stamps, "bit stamps");
+  vol_bits = space_reserve(&vol_bits_space, BITS_SIZE / 2, "volatile bits");
+}
+
+/* The arena and its tables usable for its first [n] bytes */
+static void arena_commit(size_t n)
+{
+  space_commit(&arena_space, n);
+  space_commit(&shadow_space, (n >> 3) * sizeof *kernel_trail_shadow);
+  space_commit(&slabs_space, ((n >> SLAB_BITS) + 1) * sizeof *slabs);
+  size_t b = (n >> GRANULE_BITS) / 4 + 8;
+  space_commit(&bits_space, b);
+  space_commit(&bit_stamps_space, (b / 8 + 1) * sizeof *bit_stamps);
+  space_commit(&vol_bits_space, b / 2 + 8);
 }
 
 /* The size class of [n] bytes, and its size: multiples of 16 bytes up to
@@ -988,6 +1301,7 @@ static char *cut(unsigned c, size_t size)
     size_t n = size > LARGE ? (size + SLAB - 1) >> SLAB_BITS : 1;
     if ((size_t)(arena + ARENA_SIZE - arena_top) < n * SLAB) fail("the arena is full");
     size_t s = (size_t)(arena_top - arena) >> SLAB_BITS;
+    arena_commit((size_t)(arena_top - arena) + n * SLAB);
     for (size_t j = 0; j < n; j++) slabs[s + j] = c | (uint32_t)j << 8;
     char *p = arena_top;
     arena_top += n * SLAB;
@@ -1008,9 +1322,39 @@ static char *cut_stamped(unsigned c, size_t size)
   return p;
 }
 
+#ifdef KERNEL_TRAIL_STATS
+/* KERNEL_ALLOC_TRACE=FILE: the allocations and frees of the arena, as
+   records of 3 words: 1 (or 2 for a free), the block, the size asked */
+static FILE *alloc_trace;
+static void trace_alloc(uint64_t op, void *p, size_t n)
+{
+  static int opened;
+  if (!opened) {
+    opened = 1;
+    const char *f = getenv("KERNEL_ALLOC_TRACE");
+    if (f) alloc_trace = fopen(f, "wb");
+  }
+  if (!alloc_trace) return;
+  uint64_t r[3] = { op, (uint64_t)(uintptr_t)p, n };
+  fwrite(r, sizeof r, 1, alloc_trace);
+}
+#define TRACE_ALLOC(op, p, n) trace_alloc(op, p, n)
+#else
+#define TRACE_ALLOC(op, p, n) ((void)0)
+#endif
+
+static void *arena_alloc_(size_t n);
+/* A block of the arena for [n] bytes, zeroed */
+static void *arena_alloc(size_t n)
+{
+  void *p = arena_alloc_(n);
+  TRACE_ALLOC(1, p, n);
+  return p;
+}
+
 /* A block of the arena for [n] bytes, zeroed: a new one too, as its
    memory may hold blocks undone by a backtrack */
-static void *arena_alloc(size_t n)
+static void *arena_alloc_(size_t n)
 {
   size_t size;
   unsigned c = size_class(n, &size);
@@ -1046,6 +1390,7 @@ static void arena_free(void *p)
 {
   uintptr_t b, e;
   unsigned c;
+  TRACE_ALLOC(2, p, 0);
   if (!arena_block((uintptr_t)p, &b, &e, &c) || b != (uintptr_t)p || (get_bits(b) & FREED))
     fail("free of a block of the arena not allocated");
   if (is_vol(b)) {
@@ -1092,6 +1437,7 @@ static void renumber(void);
 kernel_checkpoint_t kernel_trail_checkpoint(void)
 {
   if (running) fail("checkpoint during a kernel call");
+  ST_CHECKPOINT();
   if (!registered) {
     registered = 1;
     kernel_trail_register_all();
@@ -1129,6 +1475,7 @@ kernel_checkpoint_t kernel_trail_checkpoint(void)
   next_epoch();
   kernel_trail_live_gen = gen;
   stamp_volatiles();
+  stamp_gaps();
   return depth - 1;
 }
 
@@ -1136,6 +1483,10 @@ void kernel_trail_backtrack(kernel_checkpoint_t c)
 {
   if (running) fail("backtrack during a kernel call");
   if (c >= depth) fail("backtrack to a released checkpoint");
+  /* the gaps now, smaller than at the checkpoint */
+  size_t gap_now[2 * 8];
+  if (gap_count > 8) fail("too many gaps");
+  for (size_t k = 0; k < gap_count; k++) gap_range(&gaps[k], &gap_now[2 * k], &gap_now[2 * k + 1]);
   size_t mark = marks[c];
   while (length > mark) {
     struct entry *e = &trail[--length];
@@ -1196,10 +1547,17 @@ void kernel_trail_backtrack(kernel_checkpoint_t c)
   memcpy(classes, &marks_classes[c * CLASSES], sizeof classes);
   restore_snapshot(marks_snapshot[c]);
   if (outside) outside->restore(marks_outside[c]);
+  for (size_t k = 0; k < gap_count; k++) {
+    size_t i, j;
+    gap_range(&gaps[k], &i, &j);
+    clear_gap(&gaps[k], i, gap_now[2 * k] < j ? gap_now[2 * k] : j);
+    clear_gap(&gaps[k], gap_now[2 * k + 1] > i ? gap_now[2 * k + 1] : i, j);
+  }
   gen = marks_gen[c];
   next_epoch();
   kernel_trail_live_gen = gen;
   stamp_volatiles();
+  stamp_gaps();
 }
 
 void kernel_trail_release(kernel_checkpoint_t c)
@@ -1585,9 +1943,21 @@ static void hash_block(struct hashing *z, uintptr_t start, uintptr_t end, uint64
     if (start <= v && v < end && dead < end)
       len = dead > start ? dead - start : 0;
   }
+  size_t sa = SIZE_MAX, sb = SIZE_MAX;
+  if (gap_count && gap_skip(start, end, &sa, &sb)) {
+    sa &= ~(size_t)7, sb = (sb + 7) & ~(size_t)7;
+    MIX(h, sa), MIX(h, sb);
+  }
   size_t j = 0;
   for (; j + 8 <= len; j += 8) {
     uint64_t w;
+    if (j == sa) {
+      if (sb >= len) {
+        j = len;
+        break;
+      }
+      j = sb;
+    }
     memcpy(&w, p + j, 8);
     if (w < z->lo || w >= z->hi)
       MIX(h, w);
@@ -1651,7 +2021,45 @@ static unsigned long long hash_regions(FILE *out)
 }
 #undef MIX
 
-unsigned long long kernel_trail_hash(void) { return hash_regions(NULL); }
+#ifdef KERNEL_TRAIL_STATS
+/* KERNEL_MEM_DUMP=PREFIX: at each hash, the hash of the live words of mem
+   (outside its gap) on stderr, and with KERNEL_MEM_DUMP_AT=N,M..., those
+   words written to PREFIX.N at the hashes N */
+static void mem_dump(void)
+{
+  static unsigned long long calls;
+  const char *pre = getenv("KERNEL_MEM_DUMP");
+  if (!pre || !&mem || !mem) return;
+  unsigned long long c = calls++;
+  const int32_t (*m)[2] = mem;
+  uint64_t h = 1469598103934665603ull;
+  for (int32_t i = 0; i <= mem_end; i++) {
+    if (i > lo_mem_max && i < hi_mem_min) continue;
+    h = (h ^ ((uint64_t)(uint32_t)m[i][0] << 32 | (uint32_t)m[i][1])) * 1099511628211ull;
+    h ^= h >> 29;
+  }
+  fprintf(stderr, "memhash %llu %016llx lo %d hi %d avail %d rover %d\n", c, (unsigned long long)h,
+          lo_mem_max, hi_mem_min, avail, rover);
+  const char *at = getenv("KERNEL_MEM_DUMP_AT");
+  for (const char *q = at; q && *q; ) {
+    char *e;
+    unsigned long long n = strtoull(q, &e, 10);
+    if (n == c) {
+      char name[512];
+      snprintf(name, sizeof name, "%s.%llu", pre, c);
+      FILE *f = fopen(name, "w");
+      for (int32_t i = 0; f && i <= mem_end; i++)
+        if (i <= lo_mem_max || i >= hi_mem_min) fprintf(f, "%d %d %d\n", i, m[i][0], m[i][1]);
+      if (f) fclose(f);
+    }
+    q = *e ? e + 1 : e;
+  }
+}
+#else
+static void mem_dump(void) {}
+#endif
+
+unsigned long long kernel_trail_hash(void) { mem_dump(); return hash_regions(NULL); }
 
 void kernel_trail_dump(FILE *out) { hash_regions(out); }
 
@@ -1766,7 +2174,7 @@ void *kernel_trail_realloc(void *p, size_t n)
     old = e - b;
   } else
     /* a block of the outside, from the C library's allocator */
-    old = i == SIZE_MAX ? malloc_usable_size(p) : regions[i].end - regions[i].start;
+    old = i == SIZE_MAX ? usable_size(p) : regions[i].end - regions[i].start;
   size_t size;
   if (in_arena(p) && size_class(n, &size) == size_class(old, &size))
     return p;

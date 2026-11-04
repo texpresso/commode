@@ -41,3 +41,34 @@ context of the innermost one).
   control sequences do).
 - The ICU and normalising input paths of the clock are not exercised by
   the corpus.
+
+## Memory of the runtime
+
+- Native: the arena, its shadow and tables, the trail and the spill are
+  reserved, then committed in steps of 2 MB as they grow (mmap PROT_NONE
+  and mprotect; VirtualAlloc reserve and commit on Windows, untested),
+  with a hint for huge pages on Linux; no overcommit assumed. The C stack's
+  span is taken from a frame at the first allocation (Windows:
+  GetCurrentThreadStackLimits). Left: the hash still reads
+  /proc/self/maps for the span of the addresses (with a fallback);
+  RLIMIT_AS limits make the reservation fail.
+- wasm (to do, with a wasm build of the kernel): the runtime is the
+  allocator of the whole program, the arena at the top of linear memory,
+  grown with memory.grow; the shadow above it, moved up as the arena
+  grows (the fast path reloads its pointer). The blocks of the outside
+  (FreeType, HarfBuzz, ICU) come from slabs of their own, never rewound,
+  and the kernel's slabs freed by a backtrack are reused in their order
+  (the same addresses in a replay); the kernel's stores into blocks of the
+  outside are not logged (their block stamped at the first one), and the
+  hash skips them.
+
+## Freeing token lists (XeTeX)
+
+On stress, plain TeX 0.410 s; with the free lists of tools/xetex-*-free.patch:
+chains (texstation's) 0.366 s, cursor 0.364 s, tails 0.366 s; with the
+trail and the tags 0.600 s against 0.748, 0.572, 0.568 (a store costs more
+than a read in the transformed kernel: the chains add two per
+allocation). The gap of mem (tools/texpresso-xetex.trail) logs 90% fewer
+words; with the cursor, 1.142 s against 1.230 s with a checkpoint live.
+Left: pick one into the default ENGINE_PATCH; what the live checkpoint
+still costs (the checks of the stamps?).

@@ -67,10 +67,13 @@ type annotations = {
   (* the fields, with whether they are places *)
   fields : (string * string list * bool) list;
   outside : string list;
+  (* the arrays whose planes are sparse *)
+  sparse : string list;
 }
 
 let parse_annotations path =
-  let ambient = ref None and tagged = ref [] and fields = ref [] and outside = ref [] in
+  let ambient = ref None and tagged = ref [] and fields = ref [] and outside = ref []
+  and sparse = ref [] in
   In_channel.with_open_text path In_channel.input_lines
   |> List.iteri (fun i line ->
       let line = match String.index_opt line '#' with
@@ -83,11 +86,12 @@ let parse_annotations path =
       | ["field"; v; p] -> fields := (v, String.split_on_char '.' p, false) :: !fields
       | ["place"; v; p] -> fields := (v, String.split_on_char '.' p, true) :: !fields
       | "outside" :: (_ :: _ as fs) -> outside := List.rev_append fs !outside
+      | "sparse" :: (_ :: _ as vs) -> sparse := List.rev_append vs !sparse
       | _ -> failwith (Printf.sprintf "%s:%d: invalid annotation" path (i + 1)));
   match !ambient with
   | None -> failwith (path ^ ": no ambient tag")
   | Some ambient -> { ambient; tagged = List.rev !tagged; fields = List.rev !fields;
-                      outside = !outside }
+                      outside = !outside; sparse = !sparse }
 
 (* Helpers *)
 
@@ -114,7 +118,10 @@ let local name ty =
 
 let runtime_fn = Log.runtime_fn
 let plane_fn = lazy (runtime_fn "tag_plane" Log.void_ptr
-                       [Log.void_ptr; Log.void_ptr; Log.void_ptr; size_t (); size_t (); size_t (); Ty.int])
+                       [Log.void_ptr; Log.void_ptr; Log.void_ptr; size_t (); size_t (); size_t (); Ty.int;
+                        Ty.int])
+let get_fn = lazy (runtime_fn "tag_get" uint [Ty.ptr uint; llong])
+let set_fn = lazy (runtime_fn "tag_set" uint [Ty.ptr uint; llong; uint])
 let hash_fn = lazy (runtime_fn "tag_hash" uint [llong])
 let check_fn = lazy (runtime_fn "tag_check" llong [llong; uint; Ty.ptr Ty.char])
 
@@ -225,6 +232,8 @@ type base = {
   b_name : string;
   b_elt : ty;
   b_fields : field array;
+  (* the plane is sparse: allocated by chunks, as they are stored into *)
+  b_sparse : bool;
 }
 
 (* An access to an element of a field base, or a part of it *)
@@ -541,7 +550,8 @@ let analyze ~check (a : annotations) (programs : program list) ~outside_names =
       let f = { (resolve_path elt path) with f_place = place } in
       let b = match Hashtbl.find_opt t.bases (sym v) with
         | Some b -> b
-        | None -> { b_name = name; b_elt = elt; b_fields = [||] } in
+        | None -> { b_name = name; b_elt = elt; b_fields = [||];
+                    b_sparse = List.mem name a.sparse } in
       Hashtbl.replace t.bases (sym v) { b with b_fields = Array.append b.b_fields [|f|] })
     a.fields;
   infer t programs;
@@ -605,8 +615,10 @@ let tag_or t ctx tag value = match tag with
   | Some x -> x
   | None -> fresh t ctx value
 
-(* the tag of field k of the element of index i of base b *)
-let plane_lv ctx b bsym i k =
+(* the tag of field k of the element of index i of base b: read, or
+   stored (a chunk of a sparse plane is made by a store of a tag other than
+   zero) *)
+let plane_index ctx b bsym i k =
   let pv = match Hashtbl.find_opt ctx.bases_vars bsym with
     | Some v -> plane_var v
     | None -> assert false in
@@ -614,7 +626,17 @@ let plane_lv ctx b bsym i k =
   let idx = if n = 1 then cast llong i
     else Expr.mk llong (Binop (Add, Expr.mk llong (Binop (Mul, cast llong i, int_const llong n)),
                                int_const llong k)) in
-  Expr.mk uint (Index (var_expr pv, idx))
+  pv, idx
+
+let plane_lv ctx b bsym i k =
+  let pv, idx = plane_index ctx b bsym i k in
+  if b.b_sparse then Boundary.call_of (Lazy.force get_fn) [var_expr pv; idx] uint
+  else Expr.mk uint (Index (var_expr pv, idx))
+
+let plane_store ctx b bsym i k x =
+  let pv, idx = plane_index ctx b bsym i k in
+  if b.b_sparse then Boundary.call_of (Lazy.force set_fn) [var_expr pv; idx; x] uint
+  else assign (Expr.mk uint (Index (var_expr pv, idx))) x
 
 let base_sym t (b : base) =
   Hashtbl.fold (fun s b' acc -> if b' == b then Some s else acc) t.bases None |> Option.get
@@ -796,22 +818,20 @@ and store t ctx e l rhs =
         begin match acc with
           | Exact k when b.b_fields.(k).f_place ->
             (* the tag of the index *)
-            let tag = plane_lv ctx b bs i' k in
-            general pre l' (fun _ -> [assign tag (tag_or t ctx ti i')]) [], None
+            general pre l' (fun _ -> [plane_store ctx b bs i' k (tag_or t ctx ti i')]) [], None
           | Other ->
             let x = { e with e = Assign (None, l', rhs') } in
             (match pre with [] -> x | p -> commas (p @ [x])), None
           | Exact k ->
-            let tag = plane_lv ctx b bs i' k in
-            general pre l' (fun value -> [assign tag (tag_or t ctx trhs (cast l.ty (value ())))]) [],
-            Some tag
+            general pre l' (fun value -> [plane_store ctx b bs i' k (tag_or t ctx trhs (cast l.ty (value ())))]) [],
+            Some (plane_lv ctx b bs i' k)
           | Overlap ks ->
             if t.check then
               general pre l' (fun _ -> [])
-                (List.map (fun k -> assign (plane_lv ctx b bs i' k) (hash (field_read b (elt i') k))) ks),
+                (List.map (fun k -> plane_store ctx b bs i' k (hash (field_read b (elt i') k))) ks),
               None
             else
-              general pre l' (fun _ -> List.map (fun k -> assign (plane_lv ctx b bs i' k) (ambient ctx)) ks)
+              general pre l' (fun _ -> List.map (fun k -> plane_store ctx b bs i' k (ambient ctx)) ks)
                 [], None
           | Whole ->
             let ks = List.init (Array.length b.b_fields) Fun.id in
@@ -833,12 +853,12 @@ and store t ctx e l rhs =
                     `Copy (plane_lv ctx b' bs' j' k')
                   | _ -> `Fresh in
                 let copies = List.filter_map (fun k -> match source k with
-                    | `Copy x -> Some (assign (plane_lv ctx b bs i' k) x)
+                    | `Copy x -> Some (plane_store ctx b bs i' k x)
                     | `Fresh -> None) ks in
                 let fresh = List.filter_map (fun k -> match source k with
                     | `Copy _ -> None
                     | `Fresh ->
-                      Some (assign (plane_lv ctx b bs i' k)
+                      Some (plane_store ctx b bs i' k
                               (if t.check then hash (field_read b (elt i') k) else ambient ctx))) ks in
                 (* the tags copied after the element (read from the
                    plane of the source, which the store does not change
@@ -847,10 +867,10 @@ and store t ctx e l rhs =
                         @ (if copies = [] && fresh = [] then [] else [rebuild i'])), None
               | _ when t.check ->
                 general pre l' (fun _ -> [])
-                  (List.map (fun k -> assign (plane_lv ctx b bs i' k) (hash (field_read b (elt i') k))) ks),
+                  (List.map (fun k -> plane_store ctx b bs i' k (hash (field_read b (elt i') k))) ks),
                 None
               | _ ->
-                general pre l' (fun _ -> List.map (fun k -> assign (plane_lv ctx b bs i' k) (ambient ctx)) ks)
+                general pre l' (fun _ -> List.map (fun k -> plane_store ctx b bs i' k (ambient ctx)) ks)
                   [], None
             end
         end
@@ -894,7 +914,8 @@ and allocation t ctx e v rhs' =
                               [cast Log.void_ptr (Log.addr (var_expr pv));
                                cast Log.void_ptr (var_expr pv); cast Log.void_ptr (var_expr v);
                                bytes; Log.size_of b.b_elt;
-                               int_const s (Array.length b.b_fields); int_const Ty.int keep]
+                               int_const s (Array.length b.b_fields); int_const Ty.int keep;
+                               int_const Ty.int (if b.b_sparse then 1 else 0)]
                               Log.void_ptr) in
   ignore ctx;
   stmt_expr (unqual v.v_ty)
@@ -1122,5 +1143,5 @@ let transform t (programs : program list) =
         if !first then (first := false;
                         [D_var { var = ret; storage = Auto; spec = no_spec; ty = uint; init = None }])
         else [Boundary.extern_decl ret] in
-      let fns = List.map (fun f -> Boundary.extern_decl (Lazy.force f)) [plane_fn; hash_fn; check_fn] in
+      let fns = List.map (fun f -> Boundary.extern_decl (Lazy.force f)) [plane_fn; get_fn; set_fn; hash_fn; check_fn] in
       ambient_decl @ ret_decl @ fns @ p) programs

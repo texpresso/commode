@@ -56,6 +56,10 @@
      kernel, are dead wherever a checkpoint can be taken (between the
      kernel calls and at the polls): the first store into one of them
      after a checkpoint is not logged, and the hash skips them;
+   - [gap VAR LO HI]: VAR is an array variable whose elements of indices
+     strictly between LO and HI, integer variables of the kernel, are dead
+     wherever a checkpoint can be taken, the gap only shrinking: their
+     stores are not logged, and the hash skips them (with their tags);
    - [alias PRIM F]: the calls of the primitive PRIM in the kernel are
      calls of F, with the same type: for the allocators of a library
      outside the kernel (xmalloc for malloc), so that the blocks of the
@@ -164,6 +168,8 @@ type annotations = {
   transients : string list;
   (* the stacks: array variables and their tops *)
   stacks : (string * string) list;
+  (* the gaps: array variables and the bounds of their dead elements *)
+  gaps : (string * string * string) list;
   (* the primitives whose calls are deferred while a checkpoint is live *)
   deferred : string list;
   (* the primitives called as others, by name *)
@@ -173,12 +179,12 @@ type annotations = {
 }
 
 let no_annotations =
-  { prims = []; arrays = []; snapshots = []; snapshot_up_to = 0; transients = []; stacks = [];
+  { prims = []; arrays = []; snapshots = []; snapshot_up_to = 0; transients = []; stacks = []; gaps = [];
     deferred = []; aliases = []; untracked = [] }
 
 let parse_annotations path =
   let l = ref [] and arrays = ref [] and snapshots = ref [] and up_to = ref 0
-  and deferred = ref [] and transients = ref [] and stacks = ref [] and aliases = ref []
+  and deferred = ref [] and transients = ref [] and stacks = ref [] and gaps = ref [] and aliases = ref []
   and untracked = ref [] in
   let add prim action params = List.iter (fun p -> l := (prim, p, action) :: !l) params in
   In_channel.with_open_text path In_channel.input_lines
@@ -196,6 +202,9 @@ let parse_annotations path =
       | ["stack"; var; top] ->
         stacks := (var, top) :: !stacks;
         arrays := var :: !arrays
+      | ["gap"; var; lo; hi] ->
+        gaps := (var, lo, hi) :: !gaps;
+        arrays := var :: !arrays
       | "transient" :: (_ :: _ as vars) -> transients := List.rev_append vars !transients
       | "deferred" :: (_ :: _ as prims) -> deferred := List.rev_append prims !deferred
       | ["alias"; prim; f] -> aliases := (prim, f) :: !aliases
@@ -209,7 +218,7 @@ let parse_annotations path =
       | _ -> failwith (Printf.sprintf "%s:%d: invalid annotation" path (i + 1)));
   { prims = List.rev !l; arrays = List.rev !arrays; snapshots = List.rev !snapshots;
     snapshot_up_to = !up_to; transients = List.rev !transients; stacks = List.rev !stacks;
-    deferred = List.rev !deferred; aliases = List.rev !aliases;
+    gaps = List.rev !gaps; deferred = List.rev !deferred; aliases = List.rev !aliases;
     untracked = List.rev !untracked }
 
 type resolved_size = R_bytes of int | R_arg of int | R_string
@@ -281,6 +290,20 @@ let resolve_stacks (t : Boundary.t) (a : annotations) =
     a.stacks;
   stacks
 
+(* The gaps: their array variables, by symbol, with their bounds *)
+let resolve_gaps (t : Boundary.t) (a : annotations) =
+  let find = state_var t ~directive:"gap" in
+  let gaps = Hashtbl.create 7 in
+  List.iter (fun (var, lo, hi) ->
+      let s, v, _ = find var in
+      let _, lo, fail = find lo in
+      let _, hi, _ = find hi in
+      if not (Ty.is_integer lo.v_ty && Ty.is_integer hi.v_ty) then fail "the bounds are not integers";
+      if Ty.size lo.v_ty <> Ty.size hi.v_ty then fail "the bounds are not of the same size";
+      Hashtbl.replace gaps s (v, lo, hi))
+    a.gaps;
+  gaps
+
 (* The deferred primitives, by name: at most 4 parameters, integers or
    pointers *)
 let resolve_deferred (t : Boundary.t) (a : annotations) =
@@ -344,6 +367,8 @@ let region_snapshot_fn = lazy (runtime_fn "region_snapshot" Ty.void [void_ptr; T
 let region_transient_fn = lazy (runtime_fn "region_transient" Ty.void [void_ptr; Ty.size_t ()])
 let stack_fn = lazy (runtime_fn "stack" Ty.void
                        [void_ptr; void_ptr; void_ptr; Ty.size_t (); Ty.size_t ()])
+let gap_fn = lazy (runtime_fn "gap" Ty.void
+                     [void_ptr; void_ptr; void_ptr; Ty.size_t (); Ty.size_t ()])
 let stopping_var = lazy
   { (runtime_fn "stopping" Ty.void []) with
     v_ty = { Ty.int with quals = { no_quals with atomic = true } } }
@@ -751,6 +776,20 @@ let transform ?(annotations = no_annotations) ~polls (t : Boundary.t)
                    cast void_ptr (addr (var_expr v)); cast void_ptr (addr (var_expr top));
                    size_of top.v_ty; size_of elt] Ty.void) :: acc
       | _ -> acc) (resolve_stacks t annotations) [] in
+  let own_gaps = Hashtbl.fold (fun _ ((v : var), (lo : var), (hi : var)) acc ->
+      match Hashtbl.find_opt t.nodes (Boundary.sym_of v) with
+      | Some n when n.n_tu == tu ->
+        List.iter (fun (b : var) ->
+            match Hashtbl.find_opt t.nodes (Boundary.sym_of b) with
+            | Some n when n.n_tu == tu -> ()
+            | _ when Boundary.is_external b -> top_decls := Boundary.extern_decl b :: !top_decls
+            | _ -> failwith (Printf.sprintf "annotation gap %s: the bound %s is static in another unit"
+                               v.v_name b.v_name)) [lo; hi];
+        let elt = match v.v_ty.desc with Ptr e -> e | _ -> assert false in
+        S_expr (Boundary.call_of (Lazy.force gap_fn)
+                  [cast void_ptr (addr (var_expr v)); cast void_ptr (addr (var_expr lo));
+                   cast void_ptr (addr (var_expr hi)); size_of lo.v_ty; size_of elt] Ty.void) :: acc
+      | _ -> acc) (resolve_gaps t annotations) [] in
   (* the registration of the state defined in this unit, with the stamps
      of its variables *)
   let own = List.filter (fun ((n : Boundary.node), _) -> n.n_tu == tu) state in
@@ -776,14 +815,14 @@ let transform ?(annotations = no_annotations) ~polls (t : Boundary.t)
                   S_expr (Boundary.call_of (Lazy.force region_transient_fn)
                             [cast void_ptr (addr (var_expr v)); size_of v.v_ty] Ty.void))
                 own_transients
-              @ own_stacks in
+              @ own_stacks @ own_gaps in
   let reg = runtime_fn ("register_" ^ unit_name tu) Ty.void [] in
   let reg = { reg with v_storage = Auto } in
   let register = D_func { var = reg; storage = Auto; spec = no_spec; ty = reg.v_ty;
                           params = []; body = S_block state } in
   let decls = List.map (fun f -> Boundary.extern_decl (Lazy.force f))
       [store_fn; region_fn; poll_fn; give_fn; store_string_fn; store_in_fn;
-       region_stamped_fn; region_snapshot_fn; region_transient_fn; stack_fn; defer_fn;
+       region_stamped_fn; region_snapshot_fn; region_transient_fn; stack_fn; gap_fn; defer_fn;
        stopping_var] in
   let rename v =
     match Hashtbl.find_opt renamed v.v_id with
@@ -809,6 +848,9 @@ let preamble () =
   String.concat "\n" [
     "/* Fast paths of the trail, generated by commode */";
     "extern unsigned int kernel_trail_live_epoch;";
+    "#ifndef KERNEL_TRAIL_ARENA_BITS";
+    "#define KERNEL_TRAIL_ARENA_BITS 38";
+    "#endif";
     "#ifndef KERNEL_TRAIL_GEN_BITS";
     "#define KERNEL_TRAIL_GEN_BITS 8";
     "#endif";
@@ -831,7 +873,7 @@ let preamble () =
     "  if (e == 0) return p;";
     "  /* one or two words of the arena, stamped in its shadow */";
     Printf.sprintf "  %s d = (%s)p - (%s)kernel_trail_arena;" size size size;
-    Printf.sprintf "  if (d < (%s)1 << 38) {" size;
+    Printf.sprintf "  if (d < (%s)1 << KERNEL_TRAIL_ARENA_BITS) {" size;
     Printf.sprintf "    %s w = d >> 3, v = (d + n - 1) >> 3;" size;
     "    if (v - w <= 1 && kernel_trail_shadow[w] == e && kernel_trail_shadow[v] == e)";
     "      return p;";
@@ -867,7 +909,7 @@ let preamble () =
     "  /* elements of one word in the arena: their stamps are those of the";
     "     words, in its shadow (not for the stacks, whose dead elements are";
     "     not logged) */";
-    Printf.sprintf "  if (elt == 8 && !a->stack && (%s)(c - kernel_trail_arena) < (%s)1 << 38)" size size;
+    Printf.sprintf "  if (elt == 8 && !a->stack && (%s)(c - kernel_trail_arena) < (%s)1 << KERNEL_TRAIL_ARENA_BITS)" size size;
     "    return kernel_trail_log(p, n);";
     "  if (kernel_trail_live_epoch == 0";
     "      || (c >= a->start && c + n <= a->end";

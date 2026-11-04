@@ -111,14 +111,24 @@ void kernel_trail_region_transient(void *p, size_t n);
    tags for the elements of a block of the kernel, its base, starting with
    this header in the arena; the variable pointing at its tags is
    registered. The stores into a plane are not logged: when the trail logs
-   words of the base, it logs the tags of their elements with them. */
+   words of the base, it logs the tags of their elements with them.
+   A sparse plane (annotation [sparse VAR]) has, in place of its tags, a
+   directory of chunks of the tags of [chunk] elements, allocated in the
+   arena at the first store into one of them (kernel_trail_tag_set, its
+   pointer in the directory logged: a backtrack drops a chunk made after
+   the checkpoint, all of whose tags were zero before). */
 struct kernel_trail_plane {
-  size_t bytes;      /* of the tags */
+  size_t bytes;      /* of the tags, or of the directory */
   char *base;        /* the block of the elements */
   size_t base_bytes;
   unsigned elt, k;   /* the size of an element, its tags */
+  unsigned chunk;    /* the elements of a chunk if sparse, else 0 */
+  unsigned pad;
   unsigned tags[];
 };
+#ifndef KERNEL_TRAIL_TAG_CHUNK
+#define KERNEL_TRAIL_TAG_CHUNK 64
+#endif
 void kernel_trail_plane_register(void *var);
 /* The epoch of the stamps while a checkpoint is live, 0 otherwise */
 extern unsigned int kernel_trail_live_epoch;
@@ -155,6 +165,10 @@ struct kernel_trail_array {
    [top], an integer of [top_size] bytes, wherever a checkpoint can be
    taken */
 void kernel_trail_stack(void *cache, void *var, void *top, size_t top_size, size_t elt);
+/* A gap (annotation [gap VAR LO HI]): the elements of size [elt] of the
+   array variable at [var] of indices strictly between the integers of
+   [size] bytes at [lo] and [hi] are dead, the gap only shrinking */
+void kernel_trail_gap(void *var, void *lo, void *hi, size_t size, size_t elt);
 /* Log the elements of size [elt] that the [n] bytes at [p] overlap */
 void *kernel_trail_store_elt(void *p, size_t n, void *cache, size_t elt);
 /* A call to a primitive that cannot be undone (annotation [deferred
