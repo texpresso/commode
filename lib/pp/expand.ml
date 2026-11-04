@@ -914,7 +914,7 @@ let expand_operand st (toks : otoken list) ~in_if =
       Option.iter (fun ((f : Ppast.file), _) -> read_file_dep st f.path f.version) found;
       handle_defined ({ d with kind = Number; text = if found <> None then "1" else "0" } :: acc) rest
     | ({kind = Ident; text = ("__has_attribute" | "__has_builtin" | "__has_feature"
-                             | "__has_extension" | "__has_c_attribute"); _} as d)
+                             | "__has_extension" | "__has_c_attribute" | "__building_module"); _} as d)
       :: ({kind = Punct; text = "("; _}) :: _ :: ({kind = Punct; text = ")"; _}) :: rest
       when in_if ->
       handle_defined ({ d with kind = Number; text = "0" } :: acc) rest
@@ -1267,6 +1267,27 @@ let predefined (t : Target.t) =
   in
   let intmax : Target.int_kind = if size Long = 8 then Long else Llong in
   let uintmax : Target.int_kind = if size Long = 8 then Ulong else Ullong in
+  (* the types of <stdint.h>, as clang defines them: the least and the
+     fast types are the exact ones *)
+  let exact_width =
+    let kinds : (int * Target.int_kind * Target.int_kind) list =
+      [ 8, Schar, Uchar; 16, Short, Ushort; 32, Int, Uint; 64, intmax, uintmax ] in
+    List.concat_map (fun (n, sk, uk) ->
+        List.concat_map (fun pre ->
+            [ Printf.sprintf "__%sINT%s%d_TYPE__" "" pre n, type_name sk;
+              Printf.sprintf "__%sINT%s%d_TYPE__" "U" pre n, type_name uk;
+              Printf.sprintf "__%sINT%s%d_MAX__" "" pre n, max sk;
+              Printf.sprintf "__%sINT%s%d_MAX__" "U" pre n, max uk ])
+          [""; "_LEAST"; "_FAST"])
+      kinds
+    (* the constants: __INT64_C(c) is c ## L or c ## LL *)
+    @ List.concat_map (fun (n, sk, uk) ->
+        let c k = if suffix k = "" then "c" else "c ## " ^ suffix k in
+        [ Printf.sprintf "__INT%d_C(c)" n, c sk; Printf.sprintf "__UINT%d_C(c)" n, c uk ])
+      kinds
+    @ [ "__INTMAX_C(c)", (if suffix intmax = "" then "c" else "c ## " ^ suffix intmax);
+        "__UINTMAX_C(c)", "c ## " ^ suffix uintmax ]
+  in
   [ "__STDC__", "1"; "__STDC_VERSION__", "201112L"; "__STDC_HOSTED__", "1";
     "__STDC_UTF_16__", "1"; "__STDC_UTF_32__", "1";
     "__CHAR_BIT__", "8";
@@ -1297,9 +1318,12 @@ let predefined (t : Target.t) =
     "__WCHAR_MAX__", max t.wchar_t; "__SIZE_MAX__", max t.size_t;
     "__PTRDIFF_MAX__", max t.ptrdiff_t;
     "__INTMAX_MAX__", max intmax; "__UINTMAX_MAX__", max uintmax;
+    "__INTPTR_MAX__", max t.ptrdiff_t; "__UINTPTR_MAX__", max t.size_t;
+    "__WINT_MAX__", "4294967295U";
     "__ORDER_LITTLE_ENDIAN__", "1234"; "__ORDER_BIG_ENDIAN__", "4321";
     "__ORDER_PDP_ENDIAN__", "3412"; "__BYTE_ORDER__", "__ORDER_LITTLE_ENDIAN__";
   ]
+  @ exact_width
   @ float_macros t
   @ (if t.char_signed then [] else ["__CHAR_UNSIGNED__", "1"])
   @ (if t.long.size = 8 && t.pointer.size = 8 then ["__LP64__", "1"; "_LP64", "1"] else [])

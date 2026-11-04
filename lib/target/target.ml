@@ -152,9 +152,23 @@ let x86_64_windows = {
   macros = ["_WIN32", "1"; "_WIN64", "1"; "_M_X64", "100"; "_M_AMD64", "100"];
 }
 
+(* Emscripten's wasm32: its long double is binary128, aligned on 8 *)
+let wasm32_emscripten = {
+  x86_64_linux with
+  name = "wasm32-emscripten";
+  description = "WebAssembly, Emscripten (ILP32)";
+  long = s 4 4; pointer = s 4 4;
+  long_double = s 16 8; long_double_format = Ld_binary128;
+  size_t = Ulong; ptrdiff_t = Long;
+  va_list = Va_char_ptr;
+  macros = ["__wasm", "1"; "__wasm__", "1"; "__wasm32", "1"; "__wasm32__", "1";
+            "__EMSCRIPTEN__", "1"; "__ILP32__", "1"; "_ILP32", "1";
+            "__unix__", "1"; "__unix", "1"; "unix", "1"];
+}
+
 let all = [
   x86_64_linux; i386_linux; aarch64_linux; arm_linux; riscv64_linux;
-  x86_64_windows;
+  x86_64_windows; wasm32_emscripten;
 ]
 
 let default = x86_64_linux

@@ -52,15 +52,46 @@ context of the innermost one).
   GetCurrentThreadStackLimits). Left: the hash still reads
   /proc/self/maps for the span of the addresses (with a fallback);
   RLIMIT_AS limits make the reservation fail.
-- wasm (to do, with a wasm build of the kernel): the runtime is the
-  allocator of the whole program, the arena at the top of linear memory,
-  grown with memory.grow; the shadow above it, moved up as the arena
-  grows (the fast path reloads its pointer). The blocks of the outside
-  (FreeType, HarfBuzz, ICU) come from slabs of their own, never rewound,
-  and the kernel's slabs freed by a backtrack are reused in their order
-  (the same addresses in a replay); the kernel's stores into blocks of the
-  outside are not logged (their block stamped at the first one), and the
-  hash skips them.
+- wasm32 (Emscripten, run by node): tools/wasm/build-libs (graphite2 and
+  HarfBuzz from LuaTeX's tree, Emscripten's ports), tools/wasm/build-texpresso
+  (the stock engine: the same outputs as native on the corpus, 0.63 s
+  against 0.46 s on stress), then `WASM=DIR tools/check-texpresso-kernel`
+  or `WASM=DIR tools/corpus/check` (commode -target wasm32-emscripten).
+  The runtime is the allocator of the program (KERNEL_TRAIL_HEAP): the
+  arena from the break of the memory, its tables moved up when it doubles,
+  the outside in slabs of its own (malloc), the trail and the spill in
+  segments of 1 and 4 MB; the kernel's runs of slabs are logged in order,
+  and those a backtrack undoes are cut again in the same order (the same
+  addresses in a replay, whatever the outside did). The state bits are
+  logged by index (BITS entries), not by address. Words of 32 bits are
+  hashed in pairs when neither can be a pointer; in the range of the arena,
+  a word that is not into a block of the kernel is foreign.
+  Cost: math, walks without hashing, 0.69 s against 0.43 s native; with
+  the hashes of the walks, 21 s against 9 s. Left:
+  - memory: the arena grows by a quarter (it doubled: 1 GB on
+    simple.tex); the large blocks the kernel frees while a checkpoint is
+    live stay on their size class (given back otherwise); the files the
+    kernel writes are in memory (the traces of the clock check, of
+    hundreds of MB, go to the disk directly);
+  - a browser: the files (no NODERAWFS), the format, the environment.
+- LuaTeX on wasm32: tools/luatex/build-wasm-libs (kpathsea, pplib,
+  zziplib, zlib, libpng and web2c's lib from the members of the native
+  archives, against the build's headers with SIZEOF_LONG and SIZEOF_VOID_P
+  of 4), then `WASM=DIR tools/luatex/build-kernel` and `WASM=1
+  tools/luatex/check`. The format is made by the kernel (the 64-bit one
+  cannot be loaded: its Lua bytecode and sizes); the shim of zlib writes
+  it through a temporary file copied to the virtual handle at gzclose.
+  The functions returning twice (setjmp...) are not wrapped by boundary:
+  a wrapper's frame is gone when they return again (natively, the wrapper
+  was a tail call). musl's prototypes have no parameter names: the
+  annotations name them by position (`@2`). The kernel is compiled with
+  its automatic variables zeroed (-ftrivial-auto-var-init=zero): on
+  wasm32 the unions passed by value are on the stack, and LuaTeX stores
+  the half-set sa_tree_item of its locals (the other half differed in the
+  replays, with what the outside left there). The variadic primitives
+  are thunks calling the function with their va_list, through a pointer
+  hidden from the compiler (a cast of the function itself passed the
+  va_list as one more variable argument: open's mode was wrong).
 
 ## Freeing token lists (XeTeX)
 

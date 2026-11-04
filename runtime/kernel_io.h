@@ -51,6 +51,9 @@ int kernel_io_written(const char *path);
    and the position of the handle; 0 for the other descriptors */
 int kernel_io_fd_data(int fd, const unsigned char **data, size_t *size, size_t *pos);
 
+/* The virtual handle of [fd], or NULL */
+FILE *kernel_io_fd_handle(int fd);
+
 /* Called by the registration of the kernel state */
 void kernel_io_attach(void);
 

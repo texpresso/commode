@@ -483,10 +483,16 @@ let check_names names t =
   Hashtbl.iter (fun name _ -> check name (names.prefix ^ name)) t.prims;
   List.iter (fun e -> check e (names.setter_prefix ^ e)) (written t)
 
+(* The functions returning twice keep their names: a wrapper's frame is
+   gone when they return again (it works natively when the wrapper is a
+   tail call; on wasm, Emscripten transforms the callers of setjmp) *)
+let returns_twice = ["setjmp"; "_setjmp"; "sigsetjmp"; "__sigsetjmp"; "savectx"; "vfork"]
+
 (* The new names of the function primitives *)
 let renaming names t v =
   match Hashtbl.find_opt t.prims v.v_name with
-  | Some p when is_external v && is_function_prim p -> Some (names.prefix ^ v.v_name)
+  | Some p when is_external v && is_function_prim p && not (List.mem v.v_name returns_twice) ->
+    Some (names.prefix ^ v.v_name)
   | _ -> None
 
 (* The accessor of a data primitive: a function returning its address *)
@@ -837,7 +843,49 @@ let defaults names ~header oc t =
               (Typing.Cprint.ty_decl ~name:(Printf.sprintf "%s%s(%s)" names.prefix name params)
                  f.ret)
               (if Ty.is_void f.ret then call else "return " ^ call)
-          | Func _ -> thunks := (names.prefix ^ name, symbol_of p) :: !thunks
+          | Func f ->
+            (* wasm32: the variable arguments are passed as a pointer to
+               their buffer, which is the va_list: the original function
+               is called with it, through a pointer of the same type in
+               wasm, hidden from the compiler (a cast of the function
+               itself is a direct call, the va_list then passed in a new
+               buffer, as a variable argument) *)
+            let wasm = match f.params with
+              | ps when f.proto && f.variadic && ps <> [] ->
+                let args = List.mapi (fun i _ -> Printf.sprintf "a%d" i) ps in
+                let params = String.concat ", " (List.map2 (fun a p ->
+                    Typing.Cprint.ty_decl ~param:true ~name:a p.pty) args ps) in
+                let types = String.concat ", " (List.map (fun p ->
+                    Typing.Cprint.ty_decl ~param:true p.pty) ps) in
+                let spec = spec_of tu.program v in
+                let fp = Typing.Cprint.ty_decl ~name:(Printf.sprintf "(*fp)(%s, __builtin_va_list)" types) f.ret in
+                let cast = Typing.Cprint.ty_decl ~name:(Printf.sprintf "(*)(%s, __builtin_va_list)" types) f.ret in
+                let call = Printf.sprintf "fp(%s, ap)" (String.concat ", " args) in
+                let body =
+                  Printf.sprintf "%s = (%s)%s;
+  __asm__(\"\" : \"+r\"(fp));
+  " fp cast name ^
+                  if spec.noreturn then call ^ ";
+  __builtin_unreachable();"
+                  else if Ty.is_void f.ret then call ^ ";
+  __builtin_va_end(ap);"
+                  else Printf.sprintf "%s = %s;
+  __builtin_va_end(ap);
+  return r;"
+                      (Typing.Cprint.ty_decl ~name:"r" f.ret) call in
+                Some (Printf.sprintf "%s%s, ...)
+{
+  __builtin_va_list ap;
+  __builtin_va_start(ap, %s);
+  %s
+}
+"
+                        (if spec.noreturn then "_Noreturn " else "")
+                        (Typing.Cprint.ty_decl ~name:(Printf.sprintf "%s%s(%s" names.prefix name params) f.ret)
+                        (List.nth args (List.length args - 1)) body)
+              | _ -> None
+            in
+            thunks := (names.prefix ^ name, symbol_of p, wasm) :: !thunks
           | _ ->
             pr "%s\n{\n  return &%s;\n}\n"
               (Typing.Cprint.ty_decl ~name:(Printf.sprintf "%s%s(void)" names.prefix name)
@@ -848,7 +896,7 @@ let defaults names ~header oc t =
   if !thunks <> [] then begin
     let thunks = List.rev !thunks in
     let asm directive jump =
-      List.iter (fun (n, sym) ->
+      List.iter (fun (n, sym, _) ->
           pr "__asm__(\".pushsection .text\\n.globl %s\\n.type %s, %s\\n%s:\\n  %s\\n.popsection\");\n"
             n n directive n (jump sym))
         thunks
@@ -858,6 +906,10 @@ let defaults names ~header oc t =
     asm "@function" (fun s -> "jmp " ^ s ^ "@PLT");
     pr "#elif defined(__aarch64__) && defined(__ELF__)\n";
     asm "%function" (fun s -> "b " ^ s);
+    if List.for_all (fun (_, _, w) -> w <> None) thunks then begin
+      pr "#elif defined(__wasm32__)\n";
+      List.iter (fun (_, _, w) -> pr "%s" (Option.get w)) thunks
+    end;
     pr "#else\n#error \"no thunks for the variadic primitives on this architecture\"\n#endif\n"
   end
 

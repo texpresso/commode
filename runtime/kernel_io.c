@@ -295,6 +295,12 @@ int kernel_io_fd_data(int fd, const unsigned char **data, size_t *size, size_t *
   return 1;
 }
 
+FILE *kernel_io_fd_handle(int fd)
+{
+  if (fd < FD_BASE || (size_t)(fd - FD_BASE) >= handle_count) return NULL;
+  return (FILE *)handles[fd - FD_BASE];
+}
+
 /* Virtual handles have no buffer */
 int kernel_io_setvbuf(FILE *f, char *buf, int mode, size_t n)
 {
