@@ -57,7 +57,7 @@ PARAM      ::= IDENT | "@" INTEGER
 (* tag annotations, -tags *)
 directive  ::= "ambient" VAR
              | "tagged"  VAR { VAR }
-             | "field"   VAR PATH
+             | "field"   VAR [ PATH ]
              | "place"   VAR PATH
              | "sparse"  VAR { VAR }
              | "outside" FUNC { FUNC }
@@ -171,6 +171,8 @@ value: the first tagged operand, or the ambient tag.
   (`cur_tok cur_cs cur_chr cur_cmd`).
 - **`field VAR PATH`**: the field PATH of the elements of the array VAR
   points to is tagged (`field mem b32.s0`: the tokens of token lists).
+  Without PATH, the elements themselves, integers (`field hu`: the
+  characters of a word being hyphenated).
   VAR must be assigned only from allocations, which also allocate the
   plane.
 - **`place VAR PATH`**: like `field`, but the tag stored is that of the

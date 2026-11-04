@@ -45,7 +45,7 @@
    - [tagged VAR...]: integer variables of the kernel that are tagged;
    - [field VAR PATH]: the field PATH (members separated by dots) of the
      elements of the array that VAR, a pointer variable, points to is
-     tagged;
+     tagged; without PATH, the elements themselves (integers);
    - [place VAR PATH]: as [field], but the tag stored is that of the index
      of the element, where it is named (the place of a definition, for
      the table of equivalents of TeX), and reading the field gives no tag;
@@ -84,6 +84,7 @@ let parse_annotations path =
       | ["ambient"; v] -> ambient := Some v
       | "tagged" :: (_ :: _ as vs) -> tagged := List.rev_append vs !tagged
       | ["field"; v; p] -> fields := (v, String.split_on_char '.' p, false) :: !fields
+      | ["field"; v] -> fields := (v, [], false) :: !fields
       | ["place"; v; p] -> fields := (v, String.split_on_char '.' p, true) :: !fields
       | "outside" :: (_ :: _ as fs) -> outside := List.rev_append fs !outside
       | "sparse" :: (_ :: _ as vs) -> sparse := List.rev_append vs !sparse
@@ -316,6 +317,8 @@ and decompose_parts t e = match e.e with
              types *)
           | Some b when (match (unqual e.ty).desc, v.v_ty.desc with
               | Compound c, Ptr { desc = Compound c'; _ } -> c.c_id = c'.c_id
+              | _, Ptr e' -> Ty.is_integer (unqual e.ty) && Ty.is_integer e'
+                             && Ty.size (unqual e.ty) = Ty.size e'
               | _ -> false) ->
             let elt i' = { e with e = Index (a, i') } in
             Some (b, i, 0, elt, elt)
@@ -328,7 +331,9 @@ and decompose_parts t e = match e.e with
 let access b off e =
   let size = match Ty.size e.ty with n -> n | exception Ty.Incomplete -> 0 in
   let bitfield = match e.e with Member (_, m) -> m.m_bitfield <> None | _ -> false in
-  if off = 0 && size = Ty.size b.b_elt then Whole
+  (* an element that is itself a field (of an array of integers) *)
+  let whole_field = Array.exists (fun f -> f.f_offset = 0 && f.f_size = Ty.size b.b_elt) b.b_fields in
+  if off = 0 && size = Ty.size b.b_elt && not whole_field then Whole
   else begin
     let over = ref [] and exact = ref None in
     Array.iteri (fun k f ->

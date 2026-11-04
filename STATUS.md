@@ -27,7 +27,7 @@ wasm32. It is not shown to work on all major OSes:
 | Restorable I/O, deferred commits | yes | yes |
 | Tagged tokens (input clock) | yes | no |
 | Macro-call contexts | yes | no |
-| Tags into the output (XDV op 250) | native words only (not TFM chars, math, rules) | no |
+| Tags into the output (XDV op 250) | native words and TFM characters (math characters included); not rules | no |
 | wasm32 | yes | yes |
 
 **Costs** (native XeTeX, hyperfine medians on stress, tikz, fonts and math):
@@ -149,10 +149,10 @@ what exists now:
 
 | Work | Effort | Notes |
 |---|---|---|
-| Link the kernel into the driver; checkpoints replace fork; kernel_io served from the editor's buffers | 1–2 weeks | The clock log maps an edit (file, offset) to the last checkpoint before it, so you backtrack there and resume. This also removes fork, which unblocks Windows and wasm. |
+| Link the kernel into the driver; checkpoints replace fork; kernel_io served from the editor's buffers | **done** | TeXpresso's `feat/commode-tags` branch, `src/frontend/engine_kernel.c` (`make KERNEL=DIR`, the library from `LIB=DIR tools/check-texpresso-kernel`). An edit backtracks to the last checkpoint before the offset changed. Stream mode and promised files still use the fork engine. |
 | A checkpoint budget, and interruption on keystrokes | ~1 week | Thinning and packing exist; the stop flag is set from the UI thread. |
-| Character-accurate positions in the viewer | 1–2 weeks | Teach `dvi_interp` the XDV op 250 (today it reads 250 as `begin_reflect`). Map glyphs to tags; ligatures are approximate. |
-| Tag coverage for TFM characters, math and rules | ~1 week | Today only native-font text carries tags. |
+| Character-accurate positions in the viewer | **done** | `dvi_interp` reads op 250 and reports tagged glyphs; click → character and cursor → glyph replace SyncTeX for the kernel engine (the Emacs protocol carries the column). Ligatures are approximate. |
+| Tag coverage for rules and OpenType math | days | Native words and TFM characters (hyphenated words included) carry tags. |
 | Completion and go-to-definition | 1–2 weeks | Query at a checkpoint: the hash table and eqtb meanings, with `place` tags giving each definition's source position. LaTeX-level extras (environments, labels) come on top. |
 | Emacs: completion-at-point, xref, click in the viewer → character, cursor → glyph | ~1 week | Extends TeXpresso's existing Emacs protocol. |
 | Remaining correctness: the context of tokens stored in lists, fonts by name, packaging | ongoing | Listed in TODO.md. |
