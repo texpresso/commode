@@ -17,7 +17,7 @@ wasm32. It is not shown to work on all major OSes:
 |---|---|
 | **TeXpresso's XeTeX** | Backtrackable, resumable, interruptible, with restorable I/O, tagged tokens, macro-call contexts and node tags. Clean on the 6-document corpus with random walks, native and wasm: byte-identical outputs, 0 hash mismatches. |
 | **Upstream XeTeX** (TeX Live's web2c `xetexdir`) | **Not attempted.** The LuaTeX work already covers the web2c and kpathsea parts, and the trail annotations mostly carry over (renamed arrays). Porting the input clock patch is the real work: it's written against Tectonic's C, not WEB change files. |
-| **LuaTeX 1.27** | Backtrackable, resumable, restorable I/O, native and wasm. Walks clean on hello, long and big100; the wasm DVIs are identical to native. **No tags or input clock yet.** **No polls**, so a step can't be interrupted partway, which a long Lua callback would need. kpathsea and zlib stay outside behind shims. |
+| **LuaTeX 1.27** | Backtrackable, resumable, restorable I/O, native and wasm. Walks clean on hello, long and big100; the wasm DVIs are identical to native. **No tags or input clock yet.** **No polls**, so a step can't be interrupted partway, which a long Lua callback would need. kpathsea and zlib stay outside behind shims. A new release goes through `tools/luatex/import` (doc/luatex-import.md). |
 
 | Feature | XeTeX (TeXpresso) | LuaTeX |
 |---|---|---|
