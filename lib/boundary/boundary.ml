@@ -1,30 +1,30 @@
-(* Kernel boundary analysis.
+(* Compartment boundary analysis.
 
-   A kernel is a set of translation units that is meant to be transformed
-   as a whole. The code of the kernel that is reachable from its entry
+   A compartment is a set of translation units that is meant to be transformed
+   as a whole. The code of the compartment that is reachable from its entry
    points refers to symbols that it does not define: these are the
-   primitives, that a port of the kernel has to provide. They are found by
+   primitives, that a port of the compartment has to provide. They are found by
    linking the elaborated translation units, as a linker would.
 
    - Symbols with external linkage are identified by name, the others by
      the id of their variable.
-   - The entry points are given, or are the kernel symbols referred to by
-     the translation units outside of the kernel, if any are given, or all
-     the external functions of the kernel otherwise.
+   - The entry points are given, or are the compartment symbols referred to by
+     the translation units outside of the compartment, if any are given, or all
+     the external functions of the compartment otherwise.
    - Compiler builtins, whose names start with __builtin_, are not
      primitives.
 
-   The kernel is then printed so that it crosses its boundary only through
+   The compartment is then printed so that it crosses its boundary only through
    function calls, declared in generated headers:
    - it calls the primitives under new names (prefixed, to avoid clashes
      with existing external functions), and reaches the variables it uses
      without defining them through accessors: [x] becomes [( *prim_x())];
-   - the outside reaches the kernel through an interface header, where the
-     variables of the kernel are deeply const; a variable that the outside
-     writes gets a setter, part of the kernel;
+   - the outside reaches the compartment through an interface header, where the
+     variables of the compartment are deeply const; a variable that the outside
+     writes gets a setter, part of the compartment;
    - the static inline functions that the outside gets from the headers of
-     the kernel (those that a kernel unit defines too) are helpers: they
-     are defined in the interface, and must not write kernel state;
+     the compartment (those that a compartment unit defines too) are helpers: they
+     are defined in the interface, and must not write compartment state;
    - its unreachable definitions are removed.
    A default implementation of the primitives calls the original functions;
    variadic ones need a thunk in assembly. *)
@@ -37,7 +37,7 @@ type tu = {
      extension, with as many parent directories as needed, joined by __ *)
   name: string;
   program: program;
-  kernel: bool;
+  compartment: bool;
 }
 
 (* The unique names of units, by path *)
@@ -71,7 +71,7 @@ let is_builtin name = String.starts_with ~prefix:"__builtin_" name
 
 type use = Call | Ref
 
-(* A definition of the kernel: a function, a global or static variable *)
+(* A definition of the compartment: a function, a global or static variable *)
 type node = {
   n_var: var;
   n_tu: tu;
@@ -188,7 +188,7 @@ and stmt c = function
 
 (* Linking *)
 
-(* How the outside uses a kernel symbol *)
+(* How the outside uses a compartment symbol *)
 type export = {
   mutable x_users: string list;
   mutable x_written: bool;
@@ -197,21 +197,21 @@ type export = {
 
 type t = {
   tus: tu list;
-  (* kernel definitions *)
+  (* compartment definitions *)
   nodes: (sym, node) Hashtbl.t;
-  (* external symbols defined outside of the kernel, with their unit *)
+  (* external symbols defined outside of the compartment, with their unit *)
   outside_defs: (string, tu) Hashtbl.t;
   (* structs and unions used by value, or whose members are accessed, by
-     the kernel *)
+     the compartment *)
   accessed: (int, unit) Hashtbl.t;
   entries: string list;
   reachable: (sym, unit) Hashtbl.t;
   prims: (string, prim) Hashtbl.t;
-  (* kernel symbols used outside of the kernel *)
+  (* compartment symbols used outside of the compartment *)
   exported: (string, export) Hashtbl.t;
-  (* helpers, after the helpers they call, with their kernel definition *)
+  (* helpers, after the helpers they call, with their compartment definition *)
   helpers: (tu * decl) list;
-  (* symbols defined outside of the kernel that helpers refer to *)
+  (* symbols defined outside of the compartment that helpers refer to *)
   helper_externs: var list;
 }
 
@@ -263,10 +263,10 @@ let analyze ?(entries = []) ?(also = []) ?(runtime = fun _ -> false) (tus : tu l
   let nodes = Hashtbl.create 997 in
   let outside_defs = Hashtbl.create 97 in
   let outside_uses = Hashtbl.create 97 in
-  (* static inline functions of the kernel, by name *)
+  (* static inline functions of the compartment, by name *)
   let inlines = Hashtbl.create 97 in
   List.iter (fun tu ->
-      if tu.kernel then
+      if tu.compartment then
         List.iter (function
             | D_func {var; storage = Static; spec = {inline = true; _}; _} as d
               when not (Hashtbl.mem inlines var.v_name) ->
@@ -286,7 +286,7 @@ let analyze ?(entries = []) ?(also = []) ?(runtime = fun _ -> false) (tus : tu l
       x
   in
   List.iter (fun tu ->
-      if tu.kernel then
+      if tu.compartment then
         scan_unit accessed tu (fun v c ->
             let s = sym_of v in
             match Hashtbl.find_opt nodes s with
@@ -318,7 +318,7 @@ let analyze ?(entries = []) ?(also = []) ?(runtime = fun _ -> false) (tus : tu l
             end))
     tus;
   (* helpers: the static inline functions that the outside gets from
-     kernel headers, those that use the kernel directly or through other
+     compartment headers, those that use the compartment directly or through other
      helpers; the others come from shared headers *)
   let infos = Hashtbl.create 97 in
   let rec info name =
@@ -329,11 +329,11 @@ let analyze ?(entries = []) ?(also = []) ?(runtime = fun _ -> false) (tus : tu l
       let c = collector (Hashtbl.create 7) in
       (match d with D_func {body; _} -> stmt c body | _ -> ());
       let fail fmt = Printf.ksprintf failwith ("helper '%s' " ^^ fmt) name in
-      let kernel_refs = ref [] and externs = ref [] and callees = ref [] in
+      let compartment_refs = ref [] and externs = ref [] and callees = ref [] in
       List.iter (fun (r, _) ->
           if is_external r then begin
             if Hashtbl.mem nodes (Ext r.v_name) then
-              kernel_refs := r.v_name :: !kernel_refs
+              compartment_refs := r.v_name :: !compartment_refs
             else if not (is_builtin r.v_name || List.memq r !externs) then
               externs := r :: !externs
           end
@@ -341,15 +341,15 @@ let analyze ?(entries = []) ?(also = []) ?(runtime = fun _ -> false) (tus : tu l
             if is_helper r then
               (if r.v_name <> name && not (List.mem r.v_name !callees) then
                  callees := r.v_name :: !callees)
-            else fail "uses '%s', private to the kernel" r.v_name)
+            else fail "uses '%s', private to the compartment" r.v_name)
         c.refs;
       Hashtbl.add infos name (tu, d, [], [], [], false);
       let callees = List.rev !callees in
-      let uses_kernel = !kernel_refs <> []
+      let uses_compartment = !compartment_refs <> []
                         || List.exists (fun n -> let _, _, _, _, _, k = info n in k) callees in
-      if uses_kernel then
+      if uses_compartment then
         List.iter (fun r -> if r.v_global then fail "writes '%s'" r.v_name) c.writes;
-      let i = (tu, d, List.rev !kernel_refs, List.rev !externs, callees, uses_kernel) in
+      let i = (tu, d, List.rev !compartment_refs, List.rev !externs, callees, uses_compartment) in
       Hashtbl.replace infos name i;
       i
   in
@@ -357,12 +357,12 @@ let analyze ?(entries = []) ?(also = []) ?(runtime = fun _ -> false) (tus : tu l
   let rec helper name =
     if not (List.mem name !visited) then begin
       visited := name :: !visited;
-      let tu, d, kernel_refs, externs, callees, _ = info name in
+      let tu, d, compartment_refs, externs, callees, _ = info name in
       List.iter helper callees;
       List.iter (fun r ->
           let x = use r in
           x.x_users <- add_user x.x_users name)
-        kernel_refs;
+        compartment_refs;
       List.iter (fun r ->
           if not (List.memq r !helper_externs) then helper_externs := r :: !helper_externs)
         externs;
@@ -370,8 +370,8 @@ let analyze ?(entries = []) ?(also = []) ?(runtime = fun _ -> false) (tus : tu l
     end
   in
   List.iter (fun name ->
-      let _, _, _, _, _, uses_kernel = info name in
-      if uses_kernel then helper name)
+      let _, _, _, _, _, uses_compartment = info name in
+      if uses_compartment then helper name)
     (List.rev !helper_copies);
   let exported = Hashtbl.create 97 in
   Hashtbl.iter (fun name x ->
@@ -381,7 +381,7 @@ let analyze ?(entries = []) ?(also = []) ?(runtime = fun _ -> false) (tus : tu l
     | _ :: _ ->
       List.iter (fun e ->
           if not (Hashtbl.mem nodes (Ext e)) then
-            failwith (Printf.sprintf "entry point '%s' is not defined by the kernel" e))
+            failwith (Printf.sprintf "entry point '%s' is not defined by the compartment" e))
         entries;
       entries
     | [] when Hashtbl.length exported > 0 ->
@@ -395,7 +395,7 @@ let analyze ?(entries = []) ?(also = []) ?(runtime = fun _ -> false) (tus : tu l
   (* entry points besides those (functions only a driver calls) *)
   let entries = entries @ List.filter (fun e ->
       if not (Hashtbl.mem nodes (Ext e)) then
-        failwith (Printf.sprintf "entry point '%s' is not defined by the kernel" e);
+        failwith (Printf.sprintf "entry point '%s' is not defined by the compartment" e);
       not (List.mem e entries)) also in
   let reachable = Hashtbl.create 997 in
   let prims = Hashtbl.create 97 in
@@ -436,7 +436,7 @@ let entry_node t name = Hashtbl.find t.nodes (Ext name)
 
 let is_variable n = not (Ty.is_function n.n_var.v_ty)
 
-(* Functions of the kernel whose address is passed to a primitive *)
+(* Functions of the compartment whose address is passed to a primitive *)
 let callbacks t =
   Hashtbl.fold (fun s n acc ->
       if Hashtbl.mem t.reachable s then
@@ -450,7 +450,7 @@ let callbacks t =
     t.nodes []
   |> List.sort_uniq compare
 
-(* The state of the kernel: its reachable variables *)
+(* The state of the compartment: its reachable variables *)
 let state t =
   Hashtbl.fold (fun s n acc ->
       if Hashtbl.mem t.reachable s && is_variable n then (s, n) :: acc else acc)
@@ -465,9 +465,9 @@ type names = {
   setter_prefix: string;
 }
 
-let default_names = { prefix = "prim_"; setter_prefix = "kernel_set_" }
+let default_names = { prefix = "prim_"; setter_prefix = "compartment_set_" }
 
-(* The kernel variables written from outside, that get a setter *)
+(* The compartment variables written from outside, that get a setter *)
 let written t =
   List.filter (fun e ->
       let n = entry_node t e in
@@ -521,7 +521,7 @@ let spec_of p v =
       | _ -> None) p
   |> Option.value ~default:no_spec
 
-(* The setter of a kernel variable *)
+(* The setter of a compartment variable *)
 let setter names n =
   let v = n.n_var in
   let ty = Ty.unqual v.v_ty in
@@ -535,9 +535,9 @@ let setter names n =
   var, D_func {var; storage = Auto; spec = no_spec; ty = fty; params = [value];
                body = S_block [S_expr assign]}
 
-(* The kernel *)
+(* The compartment *)
 
-(* Print a kernel unit: function primitives renamed, data primitives
+(* Print a compartment unit: function primitives renamed, data primitives
    through their accessors, without the unreachable definitions, and with
    the setters of the variables it defines *)
 let print_unit ?transform names oc t tu =
@@ -594,7 +594,7 @@ type item = {
 let decl_item tu types lines = { it_tu = tu; it_types = types; it_lines = lines; it_def = false }
 
 (* Print a header: the declarations of the types the items need, then the
-   items. A struct or union is defined if the kernel uses it by value or
+   items. A struct or union is defined if the compartment uses it by value or
    accesses its members, otherwise it is only declared. The headers of
    [includes] (spelled as in an #include) are included first, and the
    types they define are not
@@ -709,7 +709,7 @@ let prims_header names ~guard oc t =
       in
       decl_item p.p_tu [p.p_var.v_ty] lines)
       (sorted_prims t) in
-  header ~config ~guard ~title:"Primitives of the kernel" oc t items
+  header ~config ~guard ~title:"Primitives of the compartment" oc t items
 
 (* A type whose objects cannot be modified, even through pointers *)
 let rec deep_const t =
@@ -720,11 +720,11 @@ let rec deep_const t =
   | Array (e, n) -> { t with desc = Array (deep_const e, n); alias = None }
   | _ -> Ty.with_const t
 
-(* The interface of the kernel: its entry points, variables being deeply
+(* The interface of the compartment: its entry points, variables being deeply
    const, and the setters of the variables written outside *)
 let interface_header ?(includes = []) names ~guard oc t =
   (* the types of the included headers, which must not declare the
-     variables of the kernel, declared const here *)
+     variables of the compartment, declared const here *)
   let provided = Hashtbl.create 97 in
   List.iter (fun (path, program) ->
       Typing.Cprint.prepare program;
@@ -737,7 +737,7 @@ let interface_header ?(includes = []) names ~guard oc t =
             Hashtbl.replace provided (Typing.Cprint.enum_name e) ()
           | D_var {var; _} when not (Ty.is_function var.v_ty) && List.mem var.v_name t.entries ->
             failwith (Printf.sprintf
-                        "%s declares '%s', a variable of the kernel: the interface declares it const"
+                        "%s declares '%s', a variable of the compartment: the interface declares it const"
                         path var.v_name)
           | _ -> ())
         program)
@@ -767,7 +767,7 @@ let interface_header ?(includes = []) names ~guard oc t =
       t.entries in
   let externs = List.filter_map (fun v ->
       List.find_opt (fun tu ->
-          tu.kernel && List.exists (function
+          tu.compartment && List.exists (function
               | D_var {var; _} | D_func {var; _} -> var == v
               | _ -> false) tu.program) t.tus
       |> Option.map (fun tu ->
@@ -791,7 +791,7 @@ let interface_header ?(includes = []) names ~guard oc t =
       t.helpers in
   let items = items @ externs @ helpers in
   header ~includes ~provided ~config:Typing.Cprint.default_config ~guard
-    ~title:"Interface of the kernel" oc t items
+    ~title:"Interface of the compartment" oc t items
 
 (* Default primitives *)
 
@@ -924,7 +924,7 @@ let size_of t = try Some (Ty.size t) with Ty.Incomplete -> None
 
 let report names oc t =
   let pr fmt = Printf.fprintf oc fmt in
-  let kernel = List.filter (fun tu -> tu.kernel) t.tus in
+  let compartment = List.filter (fun tu -> tu.compartment) t.tus in
   let functions, reached = Hashtbl.fold (fun s n (f, r) ->
       if Ty.is_function n.n_var.v_ty then
         f + 1, if Hashtbl.mem t.reachable s then r + 1 else r
@@ -935,8 +935,8 @@ let report names oc t =
     String.concat ", " (List.filteri (fun i _ -> i < 4) l)
     ^ (if n > 4 then Printf.sprintf ", ... (%d)" n else "")
   in
-  pr "Kernel: %d translation units, %d functions, %d reachable from %d entry points\n"
-    (List.length kernel) functions reached (List.length t.entries);
+  pr "Compartment: %d translation units, %d functions, %d reachable from %d entry points\n"
+    (List.length compartment) functions reached (List.length t.entries);
   pr "\nEntry points:\n";
   List.iter (fun e ->
       let n = entry_node t e in
@@ -979,12 +979,12 @@ let report names oc t =
         (short p.p_users))
     data;
   let cbs = callbacks t in
-  pr "\nKernel functions passed to primitives (%d):\n" (List.length cbs);
+  pr "\nCompartment functions passed to primitives (%d):\n" (List.length cbs);
   List.iter (fun (user, callee, fn) -> pr "  %s, passed to %s in %s\n" fn callee user) cbs;
   let st = state t in
   let total = List.fold_left (fun acc (_, n) ->
       acc + Option.value (size_of n.n_var.v_ty) ~default:0) 0 st in
-  pr "\nKernel state: %d variables, %d bytes\n" (List.length st) total;
+  pr "\nCompartment state: %d variables, %d bytes\n" (List.length st) total;
   List.iter (fun (s, n) ->
       pr "  %s%s: %s bytes (%s)\n" n.n_var.v_name
         (match s with Int _ -> " [static]" | Ext _ -> "")

@@ -1,6 +1,18 @@
 # The annotations of commode
 
-commode's `boundary` makes a delimited part of a C program, the *kernel*,
+**Vocabulary.** commode is a core and rewriting tools, as Valgrind is a core
+and its tools. The core parses, types and prints C, and delimits a
+*compartment*: a part of a program, rewritten by a tool, that the rest of
+the program enters only through its entry points and that reaches the rest
+only through its *primitives* (section 1). The core generates the
+primitives' header and the compartment's interface (`compartment.h`, with
+its `compartment_set_X` setters). *retcon* is the tool that makes a
+compartment backtrackable: its trail, its resumption, its restorable I/O
+and its tags; its runtime is `runtime/retcon_*.c`, its names start with
+`retcon_`, and its settings with `RETCON_` (`RETCON_WALKS`...). Other tools
+will have names of their own.
+
+commode's `boundary` with retcon makes the compartment
 backtrackable, resumable and, optionally, tag-carrying. What its analyses
 find is the default; the annotations say what they cannot find. The
 analyses never trust an annotation that names something absent: the names
@@ -8,10 +20,10 @@ are resolved against the program, and an unknown name is an error.
 
 The annotations are given in three places:
 
-1. the command line of `boundary`: what the kernel is, and its control
+1. the command line of `boundary`: what the compartment is, and its control
    points (section 1);
 2. a file of trail annotations, `-annotations FILE` (section 2): what the
-   primitives do with the memory of the kernel, and how to log its state;
+   primitives do with the memory of the compartment, and how to log its state;
 3. a file of tag annotations, `-tags FILE` (section 3): which values carry
    tags, and where the tags come from.
 
@@ -23,11 +35,11 @@ interface (section 4). The sections end with what is checked, and when.
 - The files are line based. A `#` starts a comment, to the end of the line.
 - A line is a directive followed by its arguments, separated by blanks.
   Blank lines are ignored.
-- The names are C identifiers of the kernel: functions, variables, struct
+- The names are C identifiers of the compartment: functions, variables, struct
   tags. They are not types, and not macros, since the files are read after
   preprocessing.
 - A parameter `PARAM` is the name of the parameter in the prototype seen
-  by the kernel. It can also be `@N`, the Nth parameter counting from 1,
+  by the compartment. It can also be `@N`, the Nth parameter counting from 1,
   for the prototypes without names (musl's, for example).
 - A `PATH` is a member path, with members separated by dots (`b32.s1`).
 - A malformed line is an error, reported as `FILE:LINE: invalid annotation`.
@@ -64,31 +76,31 @@ directive  ::= "ambient" VAR
 PATH       ::= IDENT { "." IDENT }
 ```
 
-## 1. The kernel and its control points (command line)
+## 1. The compartment and its control points (command line)
 
 `boundary [OPTIONS] UNITS... [-outside UNITS...]`
 
 | Option | Meaning |
 |---|---|
-| `UNITS` before `-outside` | The kernel: its translation units, with their preprocessor flags (`-I`, `-D`, `-reset-flags` between groups). |
-| `-outside UNITS` | Units outside the kernel that call it: the driver, rewritten to reach the kernel only through its interface. |
-| `-entry NAME` | An entry point of the kernel. By default, the symbols that the outside uses. |
+| `UNITS` before `-outside` | The compartment: its translation units, with their preprocessor flags (`-I`, `-D`, `-reset-flags` between groups). |
+| `-outside UNITS` | Units outside the compartment that call it: the driver, rewritten to reach the compartment only through its interface. |
+| `-entry NAME` | An entry point of the compartment. By default, the symbols that the outside uses. |
 | `-poll FUNC` | FUNC may run for an unbounded time: it polls the stop flag. A call interrupted by the flag jumps back to the entry point, which returns. |
-| `-resume FUNC:LABEL` | The kernel yields at LABEL in FUNC, and resumes there at its next call. The functions on the path from the entry point are made resumable. Copies are made for their other callers (`NAME__plain`). |
-| `-io` | The stdio and clock calls of the kernel go to the restorable I/O of the runtime (`runtime/kernel_io.c`). It keeps in-memory files that backtrack with the kernel, and commits them to disk when no checkpoint is live. |
-| `-trail FILE.c` | Log the mutations of the kernel, and write the registration of its state. |
+| `-resume FUNC:LABEL` | The compartment yields at LABEL in FUNC, and resumes there at its next call. The functions on the path from the entry point are made resumable. Copies are made for their other callers (`NAME__plain`). |
+| `-io` | The stdio and clock calls of the compartment go to the restorable I/O of the runtime (`runtime/retcon_io.c`). It keeps in-memory files that backtrack with the compartment, and commits them to disk when no checkpoint is live. |
+| `-trail FILE.c` | Log the mutations of the compartment, and write the registration of its state. |
 | `-tags FILE`, `-tag-check` | Carry tags (section 3), and check them dynamically. |
 | `-target T`, `-cc-system-dirs CC` | The ABI (`x86_64-linux`, `wasm32-emscripten`...) and the system headers of the compiler. |
-| `-header`, `-defaults`, `-interface`, `-report` | Outputs: the primitives, their default C definitions, the interface for the outside (kernel variables as const, with `kernel_set_X` setters), and the report. |
+| `-header`, `-defaults`, `-interface`, `-report` | Outputs: the primitives, their default C definitions, the interface for the outside (compartment variables as const, with `compartment_set_X` setters), and the report. |
 
-A *primitive* is a function or variable used by the kernel but defined
+A *primitive* is a function or variable used by the compartment but defined
 outside it. Its calls are renamed `prim_X`, so that a driver can replace
-them. The kernel must not be re-entered from a primitive. Kernel
+them. The compartment must not be re-entered from a primitive. Compartment
 functions passed to primitives as callbacks are listed in the report.
 
 ## 2. Trail annotations (`-annotations FILE`)
 
-Without annotations, every store that may reach the kernel's memory (its
+Without annotations, every store that may reach the compartment's memory (its
 variables and the blocks it allocates) is logged before it happens, once
 per checkpoint and word. A primitive's pointer arguments are logged on
 the same terms: the pointee is logged when it is complete and is not a
@@ -102,7 +114,7 @@ default. Without them, a backtrack can restore too little or free too
 much.
 
 - **`gives PRIM PARAM...`**: the blocks passed as these parameters leave
-  the kernel, because PRIM frees or keeps them. Backtracking does not free
+  the compartment, because PRIM frees or keeps them. Backtracking does not free
   them. Example: `gives createLayoutEngine language`.
 - **`writes PRIM PARAM SIZE`**: PRIM writes at most SIZE bytes through
   PARAM, and those bytes are logged before the call. SIZE is one of:
@@ -113,15 +125,15 @@ much.
   Examples: `writes ttstub_input_read data len`, `writes read @2 @3`.
 - **`reads PRIM PARAM...`**: PRIM does not write through these parameters,
   so nothing is logged for them. This saves time, and also covers pointers
-  that are not to the kernel's memory.
+  that are not to the compartment's memory.
 - **`deferred PRIM...`**: the calls of PRIM cannot be undone, because they
   free or close objects of the outside. While a checkpoint is live, they
   are queued, made once no checkpoint is live any more, and dropped if a
   backtrack cancels them. They must be statement calls, with at most 4
   integer or pointer arguments.
-- **`alias PRIM FUNC`**: the kernel's calls of PRIM become calls of FUNC,
+- **`alias PRIM FUNC`**: the compartment's calls of PRIM become calls of FUNC,
   of the same type. Use it for the allocators of an outside library
-  (`alias xmalloc malloc`), so that the blocks are the kernel's and are
+  (`alias xmalloc malloc`), so that the blocks are the compartment's and are
   allocated by the runtime. Use it also for shims, such as kpathsea's file
   functions over the restorable I/O.
 
@@ -130,7 +142,7 @@ much.
 These change how state is saved, not what is saved. A wrong one is a
 correctness bug, which the dynamic checks find (section 5).
 
-- **`array VAR...`**: VAR is a pointer of the kernel's state, to an array
+- **`array VAR...`**: VAR is a pointer of the compartment's state, to an array
   stored into as `VAR[i]` (or its members). A store logs the whole element
   once per checkpoint, and checks its stamp inline, through a cache of
   the block, without looking the address up.
@@ -146,7 +158,7 @@ correctness bug, which the dynamic checks find (section 5).
 - **`snapshot VAR...`**, **`snapshot-up-to BYTES`**: these variables, or
   all the variables of at most BYTES bytes, are copied at each checkpoint
   instead of having their stores logged.
-- **`transient VAR...`**: the value of VAR is dead between the kernel
+- **`transient VAR...`**: the value of VAR is dead between the compartment
   calls, because it is always set before it is read. It is not logged,
   restored or hashed (static scratch buffers, for example).
 - **`untracked TAG...`**: stores into structs with these tags are not
@@ -158,13 +170,13 @@ correctness bug, which the dynamic checks find (section 5).
 
 A tag is 32 bits carried along the data flow of integer values. Tagged
 variables have shadows (`v__tag`), tagged parameters get trailing tag
-parameters, tagged results go through `kernel_tag_ret`, and tagged fields
-of arrays have tag planes (`kernel_tags__VAR`). What is tagged is the
+parameters, tagged results go through `retcon_tag_ret`, and tagged fields
+of arrays have tag planes (`retcon_tags__VAR`). What is tagged is the
 closure of the annotations over copies, arithmetic, direct calls and
-returns, found by a fixpoint over the kernel. A store takes the tag of its
+returns, found by a fixpoint over the compartment. A store takes the tag of its
 value: the first tagged operand, or the ambient tag.
 
-- **`ambient VAR`**: the default tag, a variable of the kernel (TeX's
+- **`ambient VAR`**: the default tag, a variable of the compartment (TeX's
   `cur_tag`, the place of the last character read). Exactly one is
   required.
 - **`tagged VAR...`**: integer variables that carry tags
@@ -177,10 +189,10 @@ value: the first tagged operand, or the ambient tag.
   plane.
 - **`place VAR PATH`**: like `field`, but the tag stored is that of the
   element's index (the place where a control sequence was defined), and
-  reading the field gives no tag. `kernel_tag_at(lvalue)` reads it.
+  reading the field gives no tag. `retcon_tag_at(lvalue)` reads it.
 - **`sparse VAR...`**: the plane of VAR is allocated in chunks, for large
   arrays that are tagged at only a few places (eqtb).
-- **`outside FUNC...`**: kernel functions called by code the pass does not
+- **`outside FUNC...`**: compartment functions called by code the pass does not
   see, such as C++ objects linked as they are. Their signatures are left
   untagged.
 
@@ -193,14 +205,14 @@ passed to a call gets a fresh tag after the call.
 These are calls made in the sources, or in a patch, when an annotation is
 not enough:
 
-- `kernel_trail_volatile(p)` registers a volatile block, copied at each
+- `retcon_trail_volatile(p)` registers a volatile block, copied at each
   checkpoint (used with `untracked`). The Lua patch wraps it as
   `luai_volatile`.
-- `kernel_tag_of(x)` is the tag of `x`, and `kernel_tag_at(lv)` is the
+- `retcon_tag_of(x)` is the tag of `x`, and `retcon_tag_at(lv)` is the
   tag of a place. Without `-tags`, define them as the ambient tag.
-- `kernel_trail_checkpoint`, `_backtrack`, `_release`, `_drop`, `_stop`,
-  `_exited`, and `kernel_io_*` form the driver's interface
-  (`runtime/kernel_trail.h`, `runtime/kernel_io.h`).
+- `retcon_trail_checkpoint`, `_backtrack`, `_release`, `_drop`, `_stop`,
+  `_exited`, and `retcon_io_*` form the driver's interface
+  (`runtime/retcon_trail.h`, `runtime/retcon_io.h`).
 
 ## 5. What is checked
 
@@ -208,11 +220,11 @@ not enough:
 
 | Check | Result |
 |---|---|
-| A name that is not a primitive, parameter, kernel variable, struct member, or integer variable (for `tagged`) | error |
+| A name that is not a primitive, parameter, compartment variable, struct member, or integer variable (for `tagged`) | error |
 | `field`/`place` on a variable not assigned from an allocation | error |
 | Missing `ambient` | error |
 | Primitives that may write buffers of unknown extent, with no annotation | warning in the report (LuaTeX: 20, such as `mkstemp`, `zzip_fread`, `png_read_row`; XeTeX: 0) |
-| Kernel functions passed to primitives (callbacks: possible re-entry) | listed in the report |
+| Compartment functions passed to primitives (callbacks: possible re-entry) | listed in the report |
 | Primitive variables, reached through accessors | listed in the report |
 | Variadic primitives without a prototype, on a target without thunks | `#error` in the generated primitives |
 | Unannotated pointers into incomplete types | not logged; listed as buffers |
@@ -226,9 +238,9 @@ What is not checked statically:
 
 ### Dynamically, with an instrumented build
 
-- **Random walks.** The driver (`tools/check-texpresso-kernel`,
+- **Random walks.** The driver (`tools/check-texpresso-retcon`,
   `tools/luatex/walk.c`) runs the document in steps. After each step it
-  records two hashes: one of the files, and one of the kernel's state,
+  records two hashes: one of the files, and one of the compartment's state,
   independent of addresses (pointers as allocation identity plus offset).
   It then backtracks to random checkpoints and replays, comparing the
   hashes at every step, and compares the final outputs with an
@@ -238,7 +250,7 @@ What is not checked statically:
   - undone frees, such as a missing `gives`;
   - non-determinism.
 
-  `KERNEL_DUMP` and `KERNEL_DUMP_SERIALS` locate the region and the word
+  `RETCON_DUMP` and `RETCON_DUMP_SERIALS` locate the region and the word
   that differ.
 - **`-tag-check`.** Values are tagged with a hash of themselves, checked
   at each read of a tagged place. A store the pass did not see leaves a
@@ -246,9 +258,9 @@ What is not checked statically:
 - **The input clock check** (`tools/input-clock-check`). The tags of a
   trace are mapped back to the source text, and must point at the
   characters that produced each token.
-- **Statistics** (`KERNEL_STATS`), allocation traces
-  (`KERNEL_ALLOC_TRACE`, with `-DKERNEL_TRAIL_STATS`), and
-  `KERNEL_WALKS=-1` for timings of the first run.
+- **Statistics** (`RETCON_STATS`), allocation traces
+  (`RETCON_ALLOC_TRACE`, with `-DRETCON_TRAIL_STATS`), and
+  `RETCON_WALKS=-1` for timings of the first run.
 
 ## 6. The annotations in use
 

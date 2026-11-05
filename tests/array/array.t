@@ -6,33 +6,33 @@ its stores are not instrumented either, and it is neither restored nor
 hashed. The calls of release
 are deferred while a checkpoint is live.
 
-  $ boundary -cc-system-dirs gcc -entry init -entry set -entry set_cell -entry grow -entry drop -entry push -entry pop -entry pool_sum -entry sum -entry cells -entry last -report report.txt -header prims.h -defaults prims.c -interface kernel.h -trail entries.c -annotations array.annot -out-dir out kernel.c
-  $ sed -n '/^void kernel_body_set(/,/^}/p' out/kernel.c
-  void kernel_body_set(int i, int v)
+  $ boundary -cc-system-dirs gcc -entry init -entry set -entry set_cell -entry grow -entry drop -entry push -entry pop -entry pool_sum -entry sum -entry cells -entry last -report report.txt -header prims.h -defaults prims.c -interface compartment.h -trail entries.c -annotations array.annot -out-dir out compartment.c
+  $ sed -n '/^void retcon_body_set(/,/^}/p' out/compartment.c
+  void retcon_body_set(int i, int v)
   {
     last = i;
-    *(int *)kernel_trail_log_elt((void *)&cells[last], 4UL, (void *)kernel_trail_array__cells, 4UL) = v;
-    *(int *)kernel_trail_log_elt((void *)&words[i].hh.rh, 4UL, (void *)kernel_trail_array__words, 8UL) = v;
-    *(int *)kernel_trail_log_elt((void *)&words[i].hh.lh, 4UL, (void *)kernel_trail_array__words, 8UL) += 1;
-    *(long *)kernel_trail_log_elt((void *)&pairs[i].b, 8UL, (void *)kernel_trail_array__pairs, 16UL) = v;
-    (*(long *)kernel_trail_log_elt((void *)&pairs[i].a, 8UL, (void *)kernel_trail_array__pairs, 16UL))++;
+    *(int *)retcon_trail_log_elt((void *)&cells[last], 4UL, (void *)retcon_trail_array__cells, 4UL) = v;
+    *(int *)retcon_trail_log_elt((void *)&words[i].hh.rh, 4UL, (void *)retcon_trail_array__words, 8UL) = v;
+    *(int *)retcon_trail_log_elt((void *)&words[i].hh.lh, 4UL, (void *)retcon_trail_array__words, 8UL) += 1;
+    *(long *)retcon_trail_log_elt((void *)&pairs[i].b, 8UL, (void *)retcon_trail_array__pairs, 16UL) = v;
+    (*(long *)retcon_trail_log_elt((void *)&pairs[i].a, 8UL, (void *)retcon_trail_array__pairs, 16UL))++;
   }
-  $ grep -n 'ncells \*= 2\|last = i\|region_snapshot(\|region_transient(\|trail_stack(' out/kernel.c
-  74:extern void kernel_trail_region_snapshot(void *, unsigned long);
-  75:extern void kernel_trail_region_transient(void *, unsigned long);
-  76:extern void kernel_trail_stack(void *, void *, void *, unsigned long, unsigned long);
+  $ grep -n 'ncells \*= 2\|last = i\|region_snapshot(\|region_transient(\|trail_stack(' out/compartment.c
+  74:extern void retcon_trail_region_snapshot(void *, unsigned long);
+  75:extern void retcon_trail_region_transient(void *, unsigned long);
+  76:extern void retcon_trail_stack(void *, void *, void *, unsigned long, unsigned long);
   508:  last = i;
   521:  ncells *= 2;
-  549:  kernel_trail_region_snapshot((void *)&ncells, 4UL);
-  550:  kernel_trail_region_snapshot((void *)&pool_ptr, 4UL);
-  551:  kernel_trail_region_transient((void *)&last, 4UL);
-  552:  kernel_trail_stack((void *)kernel_trail_array__pool, (void *)&pool, (void *)&pool_ptr, 4UL, 2UL);
-  $ sed -n '/^void kernel_body_drop(/,/^}/p; /^static void kernel_trail_thunk__release(.*a0/,/^}/p' out/kernel.c
-  void kernel_body_drop(int id)
+  549:  retcon_trail_region_snapshot((void *)&ncells, 4UL);
+  550:  retcon_trail_region_snapshot((void *)&pool_ptr, 4UL);
+  551:  retcon_trail_region_transient((void *)&last, 4UL);
+  552:  retcon_trail_stack((void *)retcon_trail_array__pool, (void *)&pool, (void *)&pool_ptr, 4UL, 2UL);
+  $ sed -n '/^void retcon_body_drop(/,/^}/p; /^static void retcon_trail_thunk__release(.*a0/,/^}/p' out/compartment.c
+  void retcon_body_drop(int id)
   {
-    kernel_trail_defer(kernel_trail_thunk__release, (unsigned long)id, (unsigned long)"object", 0UL, 0UL);
+    retcon_trail_defer(retcon_trail_thunk__release, (unsigned long)id, (unsigned long)"object", 0UL, 0UL);
   }
-  static void kernel_trail_thunk__release(unsigned long a0, unsigned long a1, unsigned long a2, unsigned long a3)
+  static void retcon_trail_thunk__release(unsigned long a0, unsigned long a1, unsigned long a2, unsigned long a3)
   {
     prim_release((int)a0, (const char *)a1);
   }
@@ -50,8 +50,8 @@ after a pop, are; the hash skips the dead elements, which the backtrack
 leaves as they are.
 
   $ R=../../runtime
-  $ for f in out/kernel.c entries.c prims.c $R/kernel_trail.c driver.c; do gcc -std=gnu11 -Wall -Werror -fno-stack-protector -I $R -I . -c $f -o $(basename $f .c).o || exit 1; done
-  $ gcc kernel.o entries.o prims.o kernel_trail.o driver.o -o run && ./run
+  $ for f in out/compartment.c entries.c prims.c $R/retcon_trail.c driver.c; do gcc -std=gnu11 -Wall -Werror -fno-stack-protector -I $R -I . -c $f -o $(basename $f .c).o || exit 1; done
+  $ gcc compartment.o entries.o prims.o retcon_trail.o driver.o -o run && ./run
   released object 0
   fresh blocks: sum 32, 4 entries
   after stores: sum 191, 8 entries

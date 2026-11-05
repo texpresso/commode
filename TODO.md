@@ -31,7 +31,7 @@ context of the innermost one).
   - glyphs, not text, are written (no clusters, without
     `\XeTeXgenerateactualtext`): a renderer maps the runs, over the text,
     to the glyphs by their order, approximately with ligatures;
-  - the log and the contexts, to resolve the tags: in the kernel, to be
+  - the log and the contexts, to resolve the tags: in the compartment, to be
     served by TeXpresso to the renderer.
 - Cost, on stress: 0.535 s without tags, 0.587 s with them (+10%; 1.09 s
   against 1.22 s, +12%, with a checkpoint live), +64 MB. The trail logs
@@ -55,36 +55,36 @@ context of the innermost one).
 - wasm32 (Emscripten, run by node): tools/wasm/build-libs (graphite2 and
   HarfBuzz from LuaTeX's tree, Emscripten's ports), tools/wasm/build-texpresso
   (the stock engine: the same outputs as native on the corpus, 0.63 s
-  against 0.46 s on stress), then `WASM=DIR tools/check-texpresso-kernel`
+  against 0.46 s on stress), then `WASM=DIR tools/check-texpresso-retcon`
   or `WASM=DIR tools/corpus/check` (commode -target wasm32-emscripten).
-  The runtime is the allocator of the program (KERNEL_TRAIL_HEAP): the
+  The runtime is the allocator of the program (RETCON_TRAIL_HEAP): the
   arena from the break of the memory, its tables moved up when it doubles,
   the outside in slabs of its own (malloc), the trail and the spill in
-  segments of 1 and 4 MB; the kernel's runs of slabs are logged in order,
+  segments of 1 and 4 MB; the compartment's runs of slabs are logged in order,
   and those a backtrack undoes are cut again in the same order (the same
   addresses in a replay, whatever the outside did). The state bits are
   logged by index (BITS entries), not by address. Words of 32 bits are
   hashed in pairs when neither can be a pointer; in the range of the arena,
-  a word that is not into a block of the kernel is foreign.
+  a word that is not into a block of the compartment is foreign.
   Cost: math, walks without hashing, 0.69 s against 0.43 s native; with
   the hashes of the walks, 21 s against 9 s. Left:
   - memory: the arena grows by a quarter (it doubled: 1 GB on
-    simple.tex); the large blocks the kernel frees while a checkpoint is
+    simple.tex); the large blocks the compartment frees while a checkpoint is
     live stay on their size class (given back otherwise); the files the
-    kernel writes are in memory (the traces of the clock check, of
+    compartment writes are in memory (the traces of the clock check, of
     hundreds of MB, go to the disk directly);
   - a browser: the files (no NODERAWFS), the format, the environment.
 - LuaTeX on wasm32: tools/luatex/build-wasm-libs (kpathsea, pplib,
   zziplib, zlib, libpng and web2c's lib from the members of the native
   archives, against the build's headers with SIZEOF_LONG and SIZEOF_VOID_P
-  of 4), then `WASM=DIR tools/luatex/build-kernel` and `WASM=1
-  tools/luatex/check`. The format is made by the kernel (the 64-bit one
+  of 4), then `WASM=DIR tools/luatex/build-retcon` and `WASM=1
+  tools/luatex/check`. The format is made by the compartment (the 64-bit one
   cannot be loaded: its Lua bytecode and sizes); the shim of zlib writes
   it through a temporary file copied to the virtual handle at gzclose.
   The functions returning twice (setjmp...) are not wrapped by boundary:
   a wrapper's frame is gone when they return again (natively, the wrapper
   was a tail call). musl's prototypes have no parameter names: the
-  annotations name them by position (`@2`). The kernel is compiled with
+  annotations name them by position (`@2`). The compartment is compiled with
   its automatic variables zeroed (-ftrivial-auto-var-init=zero): on
   wasm32 the unions passed by value are on the stack, and LuaTeX stores
   the half-set sa_tree_item of its locals (the other half differed in the
@@ -98,7 +98,7 @@ context of the innermost one).
 On stress, plain TeX 0.410 s; with the free lists of tools/xetex-*-free.patch:
 chains (texstation's) 0.366 s, cursor 0.364 s, tails 0.366 s; with the
 trail and the tags 0.600 s against 0.748, 0.572, 0.568 (a store costs more
-than a read in the transformed kernel: the chains add two per
+than a read in the transformed compartment: the chains add two per
 allocation). The gap of mem (tools/texpresso-xetex.trail) logs 90% fewer
 words; with the cursor, 1.142 s against 1.230 s with a checkpoint live.
 Left: pick one into the default ENGINE_PATCH; what the live checkpoint

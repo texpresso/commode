@@ -1,4 +1,4 @@
-/* Restorable I/O: see kernel_io.h */
+/* Restorable I/O: see retcon_io.h */
 
 /* for struct stat64 */
 #define _LARGEFILE64_SOURCE
@@ -8,12 +8,12 @@
 #include <string.h>
 #include <stdint.h>
 #include <errno.h>
-#include "kernel_trail.h"
-#include "kernel_io.h"
+#include "retcon_trail.h"
+#include "retcon_io.h"
 
 static void fail(const char *msg, const char *arg)
 {
-  fprintf(stderr, "kernel_io: %s%s\n", msg, arg ? arg : "");
+  fprintf(stderr, "retcon_io: %s%s\n", msg, arg ? arg : "");
   abort();
 }
 
@@ -52,7 +52,7 @@ struct node {
 /* the descriptors of the handles, for fstat */
 #define FD_BASE (1 << 29)
 
-/* A virtual stream: a FILE * of the kernel points to one of these */
+/* A virtual stream: a FILE * of the compartment points to one of these */
 struct handle {
   uint64_t magic;
   struct node *node;
@@ -108,7 +108,7 @@ static struct node *new_written(const char *path)
   return n;
 }
 
-static void commit_at_exit(void) { kernel_io_commit(); }
+static void commit_at_exit(void) { retcon_io_commit(); }
 
 static void init(void)
 {
@@ -158,7 +158,7 @@ static struct binding *binding_of(const char *path)
   return NULL;
 }
 
-int kernel_io_written(const char *path)
+int retcon_io_written(const char *path)
 {
   return binding_of(path) != NULL;
 }
@@ -244,7 +244,7 @@ static void put(struct handle *h, const void *data, size_t len)
     return;
   }
   size_t over = n->size - h->pos < len ? n->size - h->pos : len;
-  if (kernel_trail_depth() > 0) {
+  if (retcon_trail_depth() > 0) {
     unsigned char *old = xrealloc(NULL, over);
     memcpy(old, n->data + h->pos, over);
     undos = xrealloc(undos, (undo_count + 1) * sizeof *undos);
@@ -262,7 +262,7 @@ static void put(struct handle *h, const void *data, size_t len)
 
 /* Streams */
 
-FILE *kernel_io_fopen(const char *path, const char *mode)
+FILE *retcon_io_fopen(const char *path, const char *mode)
 {
   init();
   int plus = strchr(mode, '+') != NULL;
@@ -285,7 +285,7 @@ FILE *kernel_io_fopen(const char *path, const char *mode)
   return NULL;
 }
 
-int kernel_io_fd_data(int fd, const unsigned char **data, size_t *size, size_t *pos)
+int retcon_io_fd_data(int fd, const unsigned char **data, size_t *size, size_t *pos)
 {
   if (fd < FD_BASE || (size_t)(fd - FD_BASE) >= handle_count) return 0;
   struct handle *h = handles[fd - FD_BASE];
@@ -295,34 +295,34 @@ int kernel_io_fd_data(int fd, const unsigned char **data, size_t *size, size_t *
   return 1;
 }
 
-FILE *kernel_io_fd_handle(int fd)
+FILE *retcon_io_fd_handle(int fd)
 {
   if (fd < FD_BASE || (size_t)(fd - FD_BASE) >= handle_count) return NULL;
   return (FILE *)handles[fd - FD_BASE];
 }
 
 /* Virtual handles have no buffer */
-int kernel_io_setvbuf(FILE *f, char *buf, int mode, size_t n)
+int retcon_io_setvbuf(FILE *f, char *buf, int mode, size_t n)
 {
   return virtual(f) ? 0 : setvbuf(f, buf, mode, n);
 }
 
-/* The kernel runs in one thread */
-void kernel_io_flockfile(FILE *f) { if (!virtual(f)) flockfile(f); }
-void kernel_io_funlockfile(FILE *f) { if (!virtual(f)) funlockfile(f); }
+/* The compartment runs in one thread */
+void retcon_io_flockfile(FILE *f) { if (!virtual(f)) flockfile(f); }
+void retcon_io_funlockfile(FILE *f) { if (!virtual(f)) funlockfile(f); }
 
 /* The stream of a virtual handle is closed and a new one returned */
-FILE *kernel_io_freopen(const char *path, const char *mode, FILE *f)
+FILE *retcon_io_freopen(const char *path, const char *mode, FILE *f)
 {
   struct handle *h = virtual(f);
   if (!h) return freopen(path, mode, f);
   if (!path) fail("unsupported freopen without a path", NULL);
   if (h == &terminal) fail("unsupported freopen of the terminal", NULL);
-  kernel_io_fclose(f);
-  return kernel_io_fopen(path, mode);
+  retcon_io_fclose(f);
+  return retcon_io_fopen(path, mode);
 }
 
-int kernel_io_fclose(FILE *f)
+int retcon_io_fclose(FILE *f)
 {
   struct handle *h = virtual(f);
   if (!h) return fclose(f);
@@ -332,9 +332,9 @@ int kernel_io_fclose(FILE *f)
   return 0;
 }
 
-size_t kernel_io_fread(void *data, size_t size, size_t n, FILE *f)
+size_t retcon_io_fread(void *data, size_t size, size_t n, FILE *f)
 {
-  kernel_trail_store(data, size * n);
+  retcon_trail_store(data, size * n);
   struct handle *h = virtual(f);
   if (!h) return fread(data, size, n, f);
   if (size == 0 || n == 0) return 0;
@@ -351,13 +351,13 @@ size_t kernel_io_fread(void *data, size_t size, size_t n, FILE *f)
   return count;
 }
 
-size_t kernel_io_fwrite(const void *data, size_t size, size_t n, FILE *f)
+size_t retcon_io_fwrite(const void *data, size_t size, size_t n, FILE *f)
 {
   struct handle *h = virtual(f);
   if (!h) return fwrite(data, size, n, f);
   if (!h->writable || !h->open) fail("writing to a stream not open for writing", NULL);
   put(h, data, size * n);
-  if (h == &terminal && kernel_trail_depth() == 0) {
+  if (h == &terminal && retcon_trail_depth() == 0) {
     /* no checkpoint can revert it */
     fwrite(terminal.node->data + terminal_committed, 1,
            terminal.node->size - terminal_committed, stdout);
@@ -366,7 +366,7 @@ size_t kernel_io_fwrite(const void *data, size_t size, size_t n, FILE *f)
   return n;
 }
 
-int kernel_io_fgetc(FILE *f)
+int retcon_io_fgetc(FILE *f)
 {
   struct handle *h = virtual(f);
   if (!h) return fgetc(f);
@@ -378,9 +378,9 @@ int kernel_io_fgetc(FILE *f)
   return h->node->data[h->pos++];
 }
 
-int kernel_io_getc(FILE *f) { return kernel_io_fgetc(f); }
+int retcon_io_getc(FILE *f) { return retcon_io_fgetc(f); }
 
-int kernel_io_ungetc(int c, FILE *f)
+int retcon_io_ungetc(int c, FILE *f)
 {
   struct handle *h = virtual(f);
   if (!h) return ungetc(c, f);
@@ -392,14 +392,14 @@ int kernel_io_ungetc(int c, FILE *f)
   return c;
 }
 
-char *kernel_io_fgets(char *s, int n, FILE *f)
+char *retcon_io_fgets(char *s, int n, FILE *f)
 {
-  kernel_trail_store(s, n > 0 ? n : 0);
+  retcon_trail_store(s, n > 0 ? n : 0);
   struct handle *h = virtual(f);
   if (!h) return fgets(s, n, f);
   int k = 0;
   while (k < n - 1) {
-    int c = kernel_io_fgetc(f);
+    int c = retcon_io_fgetc(f);
     if (c == EOF) break;
     s[k++] = c;
     if (c == '\n') break;
@@ -409,31 +409,31 @@ char *kernel_io_fgets(char *s, int n, FILE *f)
   return s;
 }
 
-int kernel_io_fputc(int c, FILE *f)
+int retcon_io_fputc(int c, FILE *f)
 {
   if (!virtual(f)) return fputc(c, f);
   unsigned char b = c;
-  kernel_io_fwrite(&b, 1, 1, f);
+  retcon_io_fwrite(&b, 1, 1, f);
   return b;
 }
 
-int kernel_io_putc(int c, FILE *f) { return kernel_io_fputc(c, f); }
-int kernel_io_putchar(int c) { return kernel_io_fputc(c, stdout); }
+int retcon_io_putc(int c, FILE *f) { return retcon_io_fputc(c, f); }
+int retcon_io_putchar(int c) { return retcon_io_fputc(c, stdout); }
 
-int kernel_io_fputs(const char *s, FILE *f)
+int retcon_io_fputs(const char *s, FILE *f)
 {
   if (!virtual(f)) return fputs(s, f);
-  kernel_io_fwrite(s, 1, strlen(s), f);
+  retcon_io_fwrite(s, 1, strlen(s), f);
   return 0;
 }
 
-int kernel_io_puts(const char *s)
+int retcon_io_puts(const char *s)
 {
-  kernel_io_fputs(s, stdout);
-  return kernel_io_fputc('\n', stdout);
+  retcon_io_fputs(s, stdout);
+  return retcon_io_fputc('\n', stdout);
 }
 
-int kernel_io_vfprintf(FILE *f, const char *fmt, va_list ap)
+int retcon_io_vfprintf(FILE *f, const char *fmt, va_list ap)
 {
   if (!virtual(f)) return vfprintf(f, fmt, ap);
   char buf[1024];
@@ -444,39 +444,39 @@ int kernel_io_vfprintf(FILE *f, const char *fmt, va_list ap)
     char *p = malloc(n + 1);
     if (!p) fail("out of memory", NULL);
     vsnprintf(p, n + 1, fmt, aq);
-    kernel_io_fwrite(p, 1, n, f);
+    retcon_io_fwrite(p, 1, n, f);
     free(p);
   } else if (n > 0)
-    kernel_io_fwrite(buf, 1, n, f);
+    retcon_io_fwrite(buf, 1, n, f);
   va_end(aq);
   return n;
 }
 
-int kernel_io_fprintf(FILE *f, const char *fmt, ...)
+int retcon_io_fprintf(FILE *f, const char *fmt, ...)
 {
   va_list ap;
   va_start(ap, fmt);
-  int n = kernel_io_vfprintf(f, fmt, ap);
+  int n = retcon_io_vfprintf(f, fmt, ap);
   va_end(ap);
   return n;
 }
 
-int kernel_io_vprintf(const char *fmt, va_list ap) { return kernel_io_vfprintf(stdout, fmt, ap); }
+int retcon_io_vprintf(const char *fmt, va_list ap) { return retcon_io_vfprintf(stdout, fmt, ap); }
 
-int kernel_io_printf(const char *fmt, ...)
+int retcon_io_printf(const char *fmt, ...)
 {
   va_list ap;
   va_start(ap, fmt);
-  int n = kernel_io_vfprintf(stdout, fmt, ap);
+  int n = retcon_io_vfprintf(stdout, fmt, ap);
   va_end(ap);
   return n;
 }
 
-int kernel_io_fflush(FILE *f)
+int retcon_io_fflush(FILE *f)
 {
   struct handle *h = f ? virtual(f) : NULL;
   if (!h) return fflush(f);
-  if (h == &terminal && kernel_trail_depth() == 0) {
+  if (h == &terminal && retcon_trail_depth() == 0) {
     fwrite(terminal.node->data + terminal_committed, 1,
            terminal.node->size - terminal_committed, stdout);
     terminal_committed = terminal.node->size;
@@ -485,7 +485,7 @@ int kernel_io_fflush(FILE *f)
   return 0;
 }
 
-int kernel_io_fseeko(FILE *f, off_t offset, int whence)
+int retcon_io_fseeko(FILE *f, off_t offset, int whence)
 {
   struct handle *h = virtual(f);
   if (!h) return fseeko(f, offset, whence);
@@ -504,42 +504,42 @@ int kernel_io_fseeko(FILE *f, off_t offset, int whence)
   return 0;
 }
 
-int kernel_io_fseek(FILE *f, long offset, int whence) { return kernel_io_fseeko(f, offset, whence); }
+int retcon_io_fseek(FILE *f, long offset, int whence) { return retcon_io_fseeko(f, offset, whence); }
 
-off_t kernel_io_ftello(FILE *f)
+off_t retcon_io_ftello(FILE *f)
 {
   struct handle *h = virtual(f);
   if (!h) return ftello(f);
   return h == &terminal ? (off_t)h->node->size : (off_t)h->pos;
 }
 
-long kernel_io_ftell(FILE *f) { return kernel_io_ftello(f); }
-void kernel_io_rewind(FILE *f) { if (!virtual(f)) rewind(f); else kernel_io_fseeko(f, 0, SEEK_SET); }
+long retcon_io_ftell(FILE *f) { return retcon_io_ftello(f); }
+void retcon_io_rewind(FILE *f) { if (!virtual(f)) rewind(f); else retcon_io_fseeko(f, 0, SEEK_SET); }
 
-int kernel_io_feof(FILE *f)
+int retcon_io_feof(FILE *f)
 {
   struct handle *h = virtual(f);
   return h ? h->eof : feof(f);
 }
 
-int kernel_io_ferror(FILE *f) { return virtual(f) ? 0 : ferror(f); }
+int retcon_io_ferror(FILE *f) { return virtual(f) ? 0 : ferror(f); }
 
-void kernel_io_clearerr(FILE *f)
+void retcon_io_clearerr(FILE *f)
 {
   struct handle *h = virtual(f);
   if (h) h->eof = 0; else clearerr(f);
 }
 
-int kernel_io_fileno(FILE *f)
+int retcon_io_fileno(FILE *f)
 {
   struct handle *h = virtual(f);
   if (!h) return fileno(f);
   return h == &terminal ? fileno(stdout) : FD_BASE + h->index;
 }
 
-int kernel_io_fstat(int fd, struct stat *st)
+int retcon_io_fstat(int fd, struct stat *st)
 {
-  kernel_trail_store(st, sizeof *st);
+  retcon_trail_store(st, sizeof *st);
   if (fd < FD_BASE) return fstat(fd, st);
   if ((size_t)(fd - FD_BASE) >= handle_count) {
     errno = EBADF;
@@ -554,12 +554,12 @@ int kernel_io_fstat(int fd, struct stat *st)
   return 0;
 }
 
-int kernel_io_fstat64(int fd, struct stat64 *st)
+int retcon_io_fstat64(int fd, struct stat64 *st)
 {
-  kernel_trail_store(st, sizeof *st);
+  retcon_trail_store(st, sizeof *st);
   if (fd < FD_BASE) return fstat64(fd, st);
   struct stat s;
-  int r = kernel_io_fstat(fd, &s);
+  int r = retcon_io_fstat(fd, &s);
   if (r != 0) return r;
   memset(st, 0, sizeof *st);
   st->st_mode = s.st_mode;
@@ -574,31 +574,31 @@ int kernel_io_fstat64(int fd, struct stat64 *st)
 static int clock_fixed;
 static struct timeval clock_value;
 
-void kernel_io_set_clock(const struct timeval *tv)
+void retcon_io_set_clock(const struct timeval *tv)
 {
   clock_fixed = tv != NULL;
   if (tv) clock_value = *tv;
 }
 
-int kernel_io_gettimeofday(struct timeval *tv, void *tz)
+int retcon_io_gettimeofday(struct timeval *tv, void *tz)
 {
-  kernel_trail_store(tv, sizeof *tv);
+  retcon_trail_store(tv, sizeof *tv);
   if (!clock_fixed) return gettimeofday(tv, tz);
   *tv = clock_value;
   return 0;
 }
 
-time_t kernel_io_time(time_t *t)
+time_t retcon_io_time(time_t *t)
 {
-  if (t) kernel_trail_store(t, sizeof *t);
+  if (t) retcon_trail_store(t, sizeof *t);
   time_t r = clock_fixed ? clock_value.tv_sec : time(NULL);
   if (t) *t = r;
   return r;
 }
 
-int kernel_io_clock_gettime(clockid_t clock, struct timespec *ts)
+int retcon_io_clock_gettime(clockid_t clock, struct timespec *ts)
 {
-  kernel_trail_store(ts, sizeof *ts);
+  retcon_trail_store(ts, sizeof *ts);
   if (!clock_fixed || clock != CLOCK_REALTIME) return clock_gettime(clock, ts);
   ts->tv_sec = clock_value.tv_sec;
   ts->tv_nsec = clock_value.tv_usec * 1000;
@@ -607,7 +607,7 @@ int kernel_io_clock_gettime(clockid_t clock, struct timespec *ts)
 
 /* Commit */
 
-int kernel_io_commit(void)
+int retcon_io_commit(void)
 {
   init();
   int status = 0;
@@ -637,7 +637,7 @@ int kernel_io_commit(void)
 
 /* Inspection */
 
-unsigned long long kernel_io_hash(void)
+unsigned long long retcon_io_hash(void)
 {
   init();
   uint64_t h = 1469598103934665603ull;
@@ -659,7 +659,7 @@ unsigned long long kernel_io_hash(void)
   return h;
 }
 
-void kernel_io_dump(FILE *out)
+void retcon_io_dump(FILE *out)
 {
   init();
   for (size_t i = 0; i < node_count; i++)
@@ -746,12 +746,12 @@ static void settled(void)
 {
   for (size_t i = 0; i < undo_count; i++) free(undos[i].old);
   undo_count = 0;
-  kernel_io_commit();
+  retcon_io_commit();
 }
 
-void kernel_io_attach(void)
+void retcon_io_attach(void)
 {
-  static const struct kernel_trail_outside outside = { save, restore, release, settled };
+  static const struct retcon_trail_outside outside = { save, restore, release, settled };
   init();
-  kernel_trail_attach(&outside);
+  retcon_trail_attach(&outside);
 }

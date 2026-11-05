@@ -1,4 +1,4 @@
-/* What the kernel needs from the outside world */
+/* What the compartment needs from the outside world */
 struct handle;
 struct point { int x, y; };
 struct stat_info { long size; int mode; };

@@ -1,7 +1,7 @@
 /* the outside: runs job in steps, checkpoints while it is suspended */
 #include <stdio.h>
-#include "kernel.h"
-#include "kernel_trail.h"
+#include "compartment.h"
+#include "retcon_trail.h"
 
 static void show(const char *when, int r)
 {
@@ -12,24 +12,24 @@ static void show(const char *when, int r)
 
 int main(void)
 {
-  kernel_trail_set_step_limit(2);
+  retcon_trail_set_step_limit(2);
   int steps = 0, r = job(10);
-  kernel_checkpoint_t c = 0;
+  retcon_checkpoint_t c = 0;
   unsigned long long h = 0;
-  while (kernel_trail_is_suspended()) {
+  while (retcon_trail_is_suspended()) {
     if (++steps == 3) {
-      c = kernel_trail_checkpoint();
-      h = kernel_trail_hash();
+      c = retcon_trail_checkpoint();
+      h = retcon_trail_hash();
       show("checkpoint", r);
     }
     r = job(0);
   }
   show("done", r);
   printf("%d suspensions\n", steps);
-  kernel_trail_backtrack(c);
+  retcon_trail_backtrack(c);
   printf("backtracked: suspended %d, same state %d\n",
-         kernel_trail_is_suspended(), kernel_trail_hash() == h);
-  while (kernel_trail_is_suspended())
+         retcon_trail_is_suspended(), retcon_trail_hash() == h);
+  while (retcon_trail_is_suspended())
     r = job(0);
   show("done again", r);
   return 0;

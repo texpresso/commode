@@ -1,10 +1,10 @@
-The kernel logs its mutations to the trail. spin never returns: it polls
+The compartment logs its mutations to the trail. spin never returns: it polls
 the stop flag, which the primitive tick sets after 1000 calls. The driver
-uses the interface of the kernel: its entry points are given. The
+uses the interface of the compartment: its entry points are given. The
 annotations give what the primitives fill and peek do with their buffer.
 
   $ E="-entry push -entry pop -entry mark -entry rename_to -entry count -entry spin -entry blank -entry list -entry total -entry name"
-  $ boundary -cc-system-dirs gcc $E -report report.txt -header prims.h -defaults prims.c -interface kernel.h -trail entries.c -poll spin -annotations trail.annot -out-dir out kernel.c
+  $ boundary -cc-system-dirs gcc $E -report report.txt -header prims.h -defaults prims.c -interface compartment.h -trail entries.c -poll spin -annotations trail.annot -out-dir out compartment.c
   $ sed -n '/^Entry/,/^$/p;/^Primitive/,$p' report.txt
   Entry points:
     function push
@@ -28,19 +28,19 @@ annotations give what the primitives fill and peek do with their buffer.
   
   Primitive variables, through accessors (0):
   
-  Kernel functions passed to primitives (0):
+  Compartment functions passed to primitives (0):
   
-  Kernel state: 4 variables, 32 bytes
-    calls [static]: 4 bytes (kernel.c)
-    list: 8 bytes (kernel.c)
-    name: 16 bytes (kernel.c)
-    total: 4 bytes (kernel.c)
+  Compartment state: 4 variables, 32 bytes
+    calls [static]: 4 bytes (compartment.c)
+    list: 8 bytes (compartment.c)
+    name: 16 bytes (compartment.c)
+    total: 4 bytes (compartment.c)
   
-  Primitives that may write kernel buffers of unknown extent, not annotated (0):
+  Primitives that may write compartment buffers of unknown extent, not annotated (0):
 
-The transformed kernel:
+The transformed compartment:
 
-  $ sed -n "/^struct node/,\$p" out/kernel.c
+  $ sed -n "/^struct node/,\$p" out/compartment.c
   struct node {
     int value;
     unsigned int marked : 1;
@@ -53,189 +53,189 @@ The transformed kernel:
   void prim_fill(char *buf, unsigned long n, char c);
   int prim_peek(char *buf);
   static int count__calls;
-  int kernel_body_count(void)
+  int retcon_body_count(void)
   {
-    return ++*(int *)kernel_trail_log_in((void *)&count__calls, 4UL, (void *)&count__calls, 4UL, kernel_trail_stamps__count__calls);
+    return ++*(int *)retcon_trail_log_in((void *)&count__calls, 4UL, (void *)&count__calls, 4UL, retcon_trail_stamps__count__calls);
   }
-  void kernel_body_push(int v)
+  void retcon_body_push(int v)
   {
-    struct node *n = kernel_trail_malloc(16UL);
-    *(int *)kernel_trail_log((void *)&n->value, 4UL) = v;
-    ((struct node *)kernel_trail_log((void *)&*n, 16UL))->marked = 0;
-    *(struct node **)kernel_trail_log((void *)&n->next, 8UL) = list;
-    *(struct node **)kernel_trail_log_in((void *)&list, 8UL, (void *)&list, 8UL, kernel_trail_stamps__list) = n;
-    *(int *)kernel_trail_log_in((void *)&total, 4UL, (void *)&total, 4UL, kernel_trail_stamps__total) += v;
+    struct node *n = retcon_trail_malloc(16UL);
+    *(int *)retcon_trail_log((void *)&n->value, 4UL) = v;
+    ((struct node *)retcon_trail_log((void *)&*n, 16UL))->marked = 0;
+    *(struct node **)retcon_trail_log((void *)&n->next, 8UL) = list;
+    *(struct node **)retcon_trail_log_in((void *)&list, 8UL, (void *)&list, 8UL, retcon_trail_stamps__list) = n;
+    *(int *)retcon_trail_log_in((void *)&total, 4UL, (void *)&total, 4UL, retcon_trail_stamps__total) += v;
   }
-  void kernel_body_pop(void)
+  void retcon_body_pop(void)
   {
     struct node *n = list;
     if (!n)
       return;
-    *(struct node **)kernel_trail_log_in((void *)&list, 8UL, (void *)&list, 8UL, kernel_trail_stamps__list) = n->next;
-    *(int *)kernel_trail_log_in((void *)&total, 4UL, (void *)&total, 4UL, kernel_trail_stamps__total) -= n->value;
-    kernel_trail_free(n);
+    *(struct node **)retcon_trail_log_in((void *)&list, 8UL, (void *)&list, 8UL, retcon_trail_stamps__list) = n->next;
+    *(int *)retcon_trail_log_in((void *)&total, 4UL, (void *)&total, 4UL, retcon_trail_stamps__total) -= n->value;
+    retcon_trail_free(n);
   }
-  void kernel_body_mark(void)
+  void retcon_body_mark(void)
   {
     for (struct node *n = list; n; n = n->next)
-      ((struct node *)kernel_trail_log((void *)&*n, 16UL))->marked = 1;
+      ((struct node *)retcon_trail_log((void *)&*n, 16UL))->marked = 1;
   }
-  void kernel_body_rename_to(const char *s)
+  void retcon_body_rename_to(const char *s)
   {
-    kernel_trail_strcpy(name, s);
+    retcon_trail_strcpy(name, s);
   }
-  void kernel_body_blank(void)
+  void retcon_body_blank(void)
   {
-    prim_fill((char *)kernel_trail_log((void *)name, (unsigned long)5), 5, 45);
-    *(int *)kernel_trail_log_in((void *)&total, 4UL, (void *)&total, 4UL, kernel_trail_stamps__total) += prim_peek(name);
+    prim_fill((char *)retcon_trail_log((void *)name, (unsigned long)5), 5, 45);
+    *(int *)retcon_trail_log_in((void *)&total, 4UL, (void *)&total, 4UL, retcon_trail_stamps__total) += prim_peek(name);
   }
-  void kernel_body_spin(void)
+  void retcon_body_spin(void)
   {
-    if (kernel_trail_stopping)
-      kernel_trail_poll();
+    if (retcon_trail_stopping)
+      retcon_trail_poll();
     {
       for (;;)
       {
-        if (kernel_trail_stopping)
-          kernel_trail_poll();
+        if (retcon_trail_stopping)
+          retcon_trail_poll();
         {
-          (*(int *)kernel_trail_log_in((void *)&total, 4UL, (void *)&total, 4UL, kernel_trail_stamps__total))++;
+          (*(int *)retcon_trail_log_in((void *)&total, 4UL, (void *)&total, 4UL, retcon_trail_stamps__total))++;
           prim_tick();
         }
       }
     }
   }
-  void kernel_trail_register_kernel(void)
+  void retcon_trail_register_compartment(void)
   {
-    kernel_trail_region_stamped((void *)&count__calls, 4UL, kernel_trail_stamps__count__calls);
-    kernel_trail_region_stamped((void *)&list, 8UL, kernel_trail_stamps__list);
-    kernel_trail_region_stamped((void *)&name, 16UL, kernel_trail_stamps__name);
-    kernel_trail_region_stamped((void *)&total, 4UL, kernel_trail_stamps__total);
+    retcon_trail_region_stamped((void *)&count__calls, 4UL, retcon_trail_stamps__count__calls);
+    retcon_trail_region_stamped((void *)&list, 8UL, retcon_trail_stamps__list);
+    retcon_trail_region_stamped((void *)&name, 16UL, retcon_trail_stamps__name);
+    retcon_trail_region_stamped((void *)&total, 4UL, retcon_trail_stamps__total);
   }
 
 The registration of the state and the interruptible entry points:
 
   $ cat entries.c
-  /* Registration of the state of the kernel and interruptible entry
+  /* Registration of the state of the compartment and interruptible entry
      points, generated by commode */
   
   #include <setjmp.h>
-  #include "kernel.h"
+  #include "compartment.h"
   
-  extern jmp_buf *kernel_trail_enter(void);
-  extern void kernel_trail_leave(void);
-  extern int kernel_trail_running(void);
+  extern jmp_buf *retcon_trail_enter(void);
+  extern void retcon_trail_leave(void);
+  extern int retcon_trail_running(void);
   
-  void kernel_trail_register_kernel(void);
+  void retcon_trail_register_compartment(void);
   
-  void kernel_trail_register_all(void)
+  void retcon_trail_register_all(void)
   {
-    kernel_trail_register_kernel();
+    retcon_trail_register_compartment();
   }
   
-  extern void kernel_body_push(int a0);
+  extern void retcon_body_push(int a0);
   void push(int a0)
   {
-    if (kernel_trail_running()) {
-      kernel_body_push(a0);
+    if (retcon_trail_running()) {
+      retcon_body_push(a0);
       return;
     }
-    if (setjmp(*kernel_trail_enter()) != 0) {
-      kernel_trail_leave();
+    if (setjmp(*retcon_trail_enter()) != 0) {
+      retcon_trail_leave();
       return;
     }
-    kernel_body_push(a0);
-    kernel_trail_leave();
+    retcon_body_push(a0);
+    retcon_trail_leave();
   }
   
-  extern void kernel_body_pop(void);
+  extern void retcon_body_pop(void);
   void pop(void)
   {
-    if (kernel_trail_running()) {
-      kernel_body_pop();
+    if (retcon_trail_running()) {
+      retcon_body_pop();
       return;
     }
-    if (setjmp(*kernel_trail_enter()) != 0) {
-      kernel_trail_leave();
+    if (setjmp(*retcon_trail_enter()) != 0) {
+      retcon_trail_leave();
       return;
     }
-    kernel_body_pop();
-    kernel_trail_leave();
+    retcon_body_pop();
+    retcon_trail_leave();
   }
   
-  extern void kernel_body_mark(void);
+  extern void retcon_body_mark(void);
   void mark(void)
   {
-    if (kernel_trail_running()) {
-      kernel_body_mark();
+    if (retcon_trail_running()) {
+      retcon_body_mark();
       return;
     }
-    if (setjmp(*kernel_trail_enter()) != 0) {
-      kernel_trail_leave();
+    if (setjmp(*retcon_trail_enter()) != 0) {
+      retcon_trail_leave();
       return;
     }
-    kernel_body_mark();
-    kernel_trail_leave();
+    retcon_body_mark();
+    retcon_trail_leave();
   }
   
-  extern void kernel_body_rename_to(const char *a0);
+  extern void retcon_body_rename_to(const char *a0);
   void rename_to(const char *a0)
   {
-    if (kernel_trail_running()) {
-      kernel_body_rename_to(a0);
+    if (retcon_trail_running()) {
+      retcon_body_rename_to(a0);
       return;
     }
-    if (setjmp(*kernel_trail_enter()) != 0) {
-      kernel_trail_leave();
+    if (setjmp(*retcon_trail_enter()) != 0) {
+      retcon_trail_leave();
       return;
     }
-    kernel_body_rename_to(a0);
-    kernel_trail_leave();
+    retcon_body_rename_to(a0);
+    retcon_trail_leave();
   }
   
-  extern int kernel_body_count(void);
+  extern int retcon_body_count(void);
   int count(void)
   {
-    if (kernel_trail_running())
-      return kernel_body_count();
-    if (setjmp(*kernel_trail_enter()) != 0) {
-      kernel_trail_leave();
+    if (retcon_trail_running())
+      return retcon_body_count();
+    if (setjmp(*retcon_trail_enter()) != 0) {
+      retcon_trail_leave();
       int z = {0};
       return z;
     }
-    int r = kernel_body_count();
-    kernel_trail_leave();
+    int r = retcon_body_count();
+    retcon_trail_leave();
     return r;
   }
   
-  extern void kernel_body_spin(void);
+  extern void retcon_body_spin(void);
   void spin(void)
   {
-    if (kernel_trail_running()) {
-      kernel_body_spin();
+    if (retcon_trail_running()) {
+      retcon_body_spin();
       return;
     }
-    if (setjmp(*kernel_trail_enter()) != 0) {
-      kernel_trail_leave();
+    if (setjmp(*retcon_trail_enter()) != 0) {
+      retcon_trail_leave();
       return;
     }
-    kernel_body_spin();
-    kernel_trail_leave();
+    retcon_body_spin();
+    retcon_trail_leave();
   }
   
-  extern void kernel_body_blank(void);
+  extern void retcon_body_blank(void);
   void blank(void)
   {
-    if (kernel_trail_running()) {
-      kernel_body_blank();
+    if (retcon_trail_running()) {
+      retcon_body_blank();
       return;
     }
-    if (setjmp(*kernel_trail_enter()) != 0) {
-      kernel_trail_leave();
+    if (setjmp(*retcon_trail_enter()) != 0) {
+      retcon_trail_leave();
       return;
     }
-    kernel_body_blank();
-    kernel_trail_leave();
+    retcon_body_blank();
+    retcon_trail_leave();
   }
 
 Backtracking restores globals, heap blocks (freed or allocated since the
@@ -243,8 +243,8 @@ checkpoint), bit-fields, the static local of count, and what strcpy and
 the primitive fill wrote; an interrupted call returns from its entry point.
 
   $ R=../../runtime
-  $ for f in out/kernel.c entries.c prims.c $R/kernel_trail.c driver.c; do gcc -std=gnu11 -Wall -Werror -fno-stack-protector -I $R -I . -c $f -o $(basename $f .c).o || exit 1; done
-  $ gcc kernel.o entries.o prims.o kernel_trail.o driver.o -o run && ./run
+  $ for f in out/compartment.c entries.c prims.c $R/retcon_trail.c driver.c; do gcc -std=gnu11 -Wall -Werror -fno-stack-protector -I $R -I . -c $f -o $(basename $f .c).o || exit 1; done
+  $ gcc compartment.o entries.o prims.o retcon_trail.o driver.o -o run && ./run
   checkpoint: total 3, name "before", list 2 1
   modified: total 6, name "-----e", list 4 1*
   logged 9 words, trail of 8 entries

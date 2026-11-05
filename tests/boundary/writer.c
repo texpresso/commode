@@ -1,2 +1,2 @@
-#include "kernel.h"
+#include "compartment.h"
 void f(void) { counter = 1; }

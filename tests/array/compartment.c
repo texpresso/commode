@@ -1,4 +1,4 @@
-/* A kernel with array variables (see array.annot): cells of 4 bytes,
+/* A compartment with array variables (see array.annot): cells of 4 bytes,
    words of 8 bytes as TeX's memory words, pairs of 16 bytes */
 #include <stdlib.h>
 typedef union { struct { int lh, rh; } hh; double d; } word;

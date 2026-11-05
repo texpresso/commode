@@ -1,4 +1,4 @@
-/* A kernel with state in globals, a static local and heap blocks */
+/* A compartment with state in globals, a static local and heap blocks */
 #include <stdlib.h>
 #include <string.h>
 struct node { int value; unsigned marked : 1; struct node *next; };

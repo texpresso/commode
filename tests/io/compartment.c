@@ -1,4 +1,4 @@
-/* a kernel copying the lines of in.txt to out.txt, one per step, with the
+/* a compartment copying the lines of in.txt to out.txt, one per step, with the
    time of the copy, and the count of lines in a header, rewritten at each
    step; notes go to the outside */
 #include <stdio.h>

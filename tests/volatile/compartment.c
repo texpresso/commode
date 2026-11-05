@@ -3,7 +3,7 @@
    (annotation [untracked]); the heap is logged as usual */
 #include <stdlib.h>
 
-void kernel_trail_volatile(void *p);
+void retcon_trail_volatile(void *p);
 
 struct slot { long v; };
 struct frame { struct frame *prev; long pc; };
@@ -15,10 +15,10 @@ static long *heap;
 void init(void)
 {
   th = malloc(sizeof *th);
-  kernel_trail_volatile(th);
+  retcon_trail_volatile(th);
   th->size = 4;
   th->stack = malloc(th->size * sizeof *th->stack);
-  kernel_trail_volatile(th->stack);
+  retcon_trail_volatile(th->stack);
   th->top = 0;
   th->frame = NULL;
   heap = calloc(4, sizeof *heap);
@@ -28,7 +28,7 @@ void push(long v)
 {
   if (th->top == th->size) {
     struct slot *s = malloc(2 * th->size * sizeof *s);
-    kernel_trail_volatile(s);
+    retcon_trail_volatile(s);
     for (int i = 0; i < th->top; i++) s[i] = th->stack[i];
     free(th->stack);
     th->stack = s;
@@ -40,7 +40,7 @@ void push(long v)
 void call(long pc)
 {
   struct frame *f = malloc(sizeof *f);
-  kernel_trail_volatile(f);
+  retcon_trail_volatile(f);
   f->prev = th->frame;
   f->pc = pc;
   th->frame = f;

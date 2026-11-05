@@ -1,4 +1,4 @@
-/* the outside: a primitive of the kernel, writing notes.txt */
+/* the outside: a primitive of the compartment, writing notes.txt */
 #include <stdio.h>
 
 static FILE *notes;

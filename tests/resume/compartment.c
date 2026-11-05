@@ -1,4 +1,4 @@
-/* A kernel that yields at the label step of loop, called by job */
+/* A compartment that yields at the label step of loop, called by job */
 int out[8];
 int nout;
 

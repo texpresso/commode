@@ -1,13 +1,13 @@
-(* The naive trail: make a kernel backtrackable by logging its mutations.
+(* The naive trail: make a compartment backtrackable by logging its mutations.
 
-   Checkpoints are taken, and backtracked to, only when no kernel function
-   is running, so only the memory of the kernel needs restoring, not its
-   stack. The runtime (runtime/kernel_trail.c) knows this memory as
-   regions: the variables of the kernel, which each unit registers, and
-   the blocks it allocates. The kernel is transformed so that:
+   Checkpoints are taken, and backtracked to, only when no compartment function
+   is running, so only the memory of the compartment needs restoring, not its
+   stack. The runtime (runtime/retcon_trail.c) knows this memory as
+   regions: the variables of the compartment, which each unit registers, and
+   the blocks it allocates. The compartment is transformed so that:
    - a store that may reach this memory, because its target is not a local
      object, first passes the address of its target to the runtime:
-     [lhs = rhs] becomes [*(T * )kernel_trail_store(&lhs, sizeof(T)) = rhs];
+     [lhs = rhs] becomes [*(T * )retcon_trail_store(&lhs, sizeof(T)) = rhs];
      the runtime logs the old contents of the words it touches, once per
      checkpoint; when the target is part of a variable, the runtime is
      given the variable and the stamps of its words, kept in a companion
@@ -18,17 +18,17 @@
    - allocation functions and the libc functions writing through pointers
      are redirected to the runtime, which logs what they write;
    - optionally, the stdio and clock functions are redirected to the
-     restorable I/O of the runtime (runtime/kernel_io.c), which the units
-     of the outside that do the I/O of the kernel can use too;
+     restorable I/O of the runtime (runtime/retcon_io.c), which the units
+     of the outside that do the I/O of the compartment can use too;
    - static local variables are moved to file scope, to be registered;
    - the functions that may run for an unbounded time, given by the user,
-     poll a stop flag; when it is set, the running kernel call is
+     poll a stop flag; when it is set, the running compartment call is
      interrupted: it jumps back to its entry point, which returns.
 
    Annotations, in a separate file, describe what the analysis cannot
    find. One per line, # starts a comment:
    - [gives PRIM PARAM...]: the blocks passed to the primitive PRIM as
-     these parameters leave the kernel, the primitive frees or keeps them;
+     these parameters leave the compartment, the primitive frees or keeps them;
      backtracking does not free them;
    - [writes PRIM PARAM SIZE]: PRIM writes at most SIZE bytes through
      PARAM, which are logged before the call; SIZE is a number, another
@@ -37,17 +37,17 @@
    - [reads PRIM PARAM...]: PRIM does not write through these parameters.
    A PARAM is a name, or [@N], the Nth parameter (from 1), for the
    prototypes without names (musl's).
-   - [snapshot VAR...]: VAR, a variable of the kernel, is copied at each
+   - [snapshot VAR...]: VAR, a variable of the compartment, is copied at each
      checkpoint instead of logging its stores; [snapshot-up-to BYTES]:
      the variables of at most BYTES bytes are too;
-   - [transient VAR...]: the value of VAR, a variable of the kernel, is
-     dead between the kernel calls (always set before it is read): its
+   - [transient VAR...]: the value of VAR, a variable of the compartment, is
+     dead between the compartment calls (always set before it is read): its
      stores are not logged, and it is neither restored nor hashed;
    - [deferred PRIM...]: the calls of PRIM, statements, cannot be undone
      (they free or close objects of the outside): while a checkpoint is
      live, they are made when none is anymore, unless a backtrack cancels
      them; PRIM takes at most 4 integer or pointer arguments;
-   - [array VAR...]: VAR is a pointer of the kernel state, to an array
+   - [array VAR...]: VAR is a pointer of the compartment state, to an array
      whose elements are stored into as [VAR[i]] (or members of it): such a
      store logs the whole element, once per checkpoint, and checks inline
      the stamp of the element, kept by the runtime in a side array of the
@@ -55,20 +55,20 @@
      looking the block up;
    - [stack VAR TOP]: VAR is an array variable (as with [array]) whose
      elements of index TOP and above, TOP an integer variable of the
-     kernel, are dead wherever a checkpoint can be taken (between the
-     kernel calls and at the polls): the first store into one of them
+     compartment, are dead wherever a checkpoint can be taken (between the
+     compartment calls and at the polls): the first store into one of them
      after a checkpoint is not logged, and the hash skips them;
    - [gap VAR LO HI]: VAR is an array variable whose elements of indices
-     strictly between LO and HI, integer variables of the kernel, are dead
+     strictly between LO and HI, integer variables of the compartment, are dead
      wherever a checkpoint can be taken, the gap only shrinking: their
      stores are not logged, and the hash skips them (with their tags);
-   - [alias PRIM F]: the calls of the primitive PRIM in the kernel are
+   - [alias PRIM F]: the calls of the primitive PRIM in the compartment are
      calls of F, with the same type: for the allocators of a library
-     outside the kernel (xmalloc for malloc), so that the blocks of the
-     kernel are allocated by the runtime;
+     outside the compartment (xmalloc for malloc), so that the blocks of the
+     compartment are allocated by the runtime;
    - [untracked TAG...]: the stores into the structures of these tags (or
      their members) are not logged: they must lie in volatile blocks,
-     which the kernel registers with kernel_trail_volatile and the runtime
+     which the compartment registers with retcon_trail_volatile and the runtime
      copies at each checkpoint (the state of the threads of an
      interpreter).
    By default, the pointee of a pointer parameter is logged, if it is
@@ -76,8 +76,8 @@
 
 open Typing.Types
 
-let prefix = "kernel_trail_"
-let io_prefix = "kernel_io_"
+let prefix = "retcon_trail_"
+let io_prefix = "retcon_io_"
 let is_runtime name =
   String.starts_with ~prefix name || String.starts_with ~prefix:io_prefix name
 
@@ -88,7 +88,7 @@ let redirected = [
 ]
 
 (* The stdio and clock functions, redirected to the restorable I/O of the
-   runtime (runtime/kernel_io.c), with the variants that have the same
+   runtime (runtime/retcon_io.c), with the variants that have the same
    behavior there *)
 let io_functions =
   List.map (fun f -> f, f) [
@@ -132,12 +132,12 @@ let redirect names (p : program) =
       | Var v -> { e with e = Var (redirect v) }
       | _ -> e) p
 
-(* Redirect the I/O of a unit, of the kernel or of its outside, to the
+(* Redirect the I/O of a unit, of the compartment or of its outside, to the
    runtime *)
 let redirect_io p =
   redirect (List.map (fun (f, g) -> f, io_prefix ^ g) io_functions) p
 
-(* Redirect the calls of the kernel to the runtime, before the analysis,
+(* Redirect the calls of the compartment to the runtime, before the analysis,
    after renaming the functions of [aliases] (the allocators of a library,
    to those of the C library); with [io], its I/O too *)
 let prepare ?(io = false) ?(aliases = []) (p : program) =
@@ -166,7 +166,7 @@ type annotations = {
      most this size *)
   snapshots : string list;
   snapshot_up_to : int;
-  (* the variables whose value is dead between the kernel calls *)
+  (* the variables whose value is dead between the compartment calls *)
   transients : string list;
   (* the stacks: array variables and their tops *)
   stacks : (string * string) list;
@@ -262,7 +262,7 @@ let resolve (t : Boundary.t) (a : annotations) =
     a.prims;
   by_prim
 
-(* The variable of the kernel state named by an annotation *)
+(* The variable of the compartment state named by an annotation *)
 let state_var (t : Boundary.t) ~directive =
   let by_name = Hashtbl.create 97 in
   List.iter (fun (s, (n : Boundary.node)) -> Hashtbl.add by_name n.n_var.v_name (s, n.n_var))
@@ -270,11 +270,11 @@ let state_var (t : Boundary.t) ~directive =
   fun name ->
     let fail fmt = Printf.ksprintf failwith ("annotation %s %s: " ^^ fmt) directive name in
     match Hashtbl.find_all by_name name with
-    | [] -> fail "not a variable of the kernel"
-    | _ :: _ :: _ -> fail "several variables of the kernel have this name"
+    | [] -> fail "not a variable of the compartment"
+    | _ :: _ :: _ -> fail "several variables of the compartment have this name"
     | [s, v] -> s, v, fail
 
-(* The array variables: pointers of the state of the kernel, by symbol *)
+(* The array variables: pointers of the state of the compartment, by symbol *)
 let resolve_arrays (t : Boundary.t) (a : annotations) =
   let find = state_var t ~directive:"array" in
   let arrays = Hashtbl.create 17 in
@@ -340,7 +340,7 @@ let resolve_vars (t : Boundary.t) ~directive names =
 let resolve_snapshots t (a : annotations) = resolve_vars t ~directive:"snapshot" a.snapshots
 let resolve_transients t (a : annotations) = resolve_vars t ~directive:"transient" a.transients
 
-(* Runtime functions used by the transformed kernel *)
+(* Runtime functions used by the transformed compartment *)
 
 let void_ptr = Ty.ptr Ty.void
 
@@ -411,7 +411,7 @@ let rec global_root e = match e.e with
     end
   | _ -> None
 
-(* The stamps of the words of the variables of the kernel *)
+(* The stamps of the words of the variables of the compartment *)
 let stamps_size v = Ty.size v.v_ty / 8 + 2
 
 (* [name] is the printed name of the variable *)
@@ -427,7 +427,7 @@ let stamps_var =
       Hashtbl.add vars v.v_id s;
       s
 
-(* The caches of the array variables, as struct kernel_trail_array: its 3
+(* The caches of the array variables, as struct retcon_trail_array: its 3
    pointers and 3 ints, in pointers of the target *)
 let array_cache =
   let vars = Hashtbl.create 17 in
@@ -501,7 +501,7 @@ let rec pure e = match e.e with
   | Cond (a, b, c) -> pure a && pure b && pure c
   | Assign _ | Incdec _ | Call _ | Compound_literal _ | Stmt_expr _ | Va_arg _ -> false
 
-(* Variables of the runtime are not kernel state *)
+(* Variables of the runtime are not compartment state *)
 let runtime_object lv = match global_root lv with
   | Some v -> is_runtime v.v_name
   | None -> false
@@ -521,7 +521,7 @@ let rec untracked_lvalue ~untracked lv =
 let plane_element lv = match lv.e with
   | Index (a, _) ->
     (match (Boundary.strip a).e with
-     | Var v -> v.v_global && String.starts_with ~prefix:"kernel_tags__" v.v_name
+     | Var v -> v.v_global && String.starts_with ~prefix:"retcon_tags__" v.v_name
      | _ -> false)
   | _ -> false
 
@@ -570,7 +570,7 @@ let instrument_expr ~annotated ~stamped ~arrays ~unlogged ~untracked ~deferred (
     end
   | _ -> e
 
-(* Primitives that may write buffers of the kernel, of unknown extent *)
+(* Primitives that may write buffers of the compartment, of unknown extent *)
 let buffer_prims ?(annotations = no_annotations) (t : Boundary.t) =
   let annotated = resolve t annotations in
   Boundary.sorted_prims t |> List.filter_map (fun (name, (p : Boundary.prim)) ->
@@ -677,12 +677,12 @@ let unit_name (tu : Boundary.tu) =
 let register_name tu = prefix ^ "register_" ^ unit_name tu
 
 (* The name of the body of an entry point, wrapped to be interruptible *)
-let body_name name = "kernel_body_" ^ name
+let body_name name = "retcon_body_" ^ name
 
 let is_entry_function (t : Boundary.t) name =
   List.mem name t.entries && not (Boundary.is_variable (Boundary.entry_node t name))
 
-(* Transform a kernel unit, after the rewriting of the boundary: returns
+(* Transform a compartment unit, after the rewriting of the boundary: returns
    the new program, and the names of the moved statics and wrapped
    entries *)
 let transform ?(annotations = no_annotations) ~polls (t : Boundary.t)
@@ -704,7 +704,7 @@ let transform ?(annotations = no_annotations) ~polls (t : Boundary.t)
             | _ -> d) !statics in
         statics @ [D_func { d with body }]
       | d -> [d]) p in
-  (* the state of the kernel: its variables that are not const *)
+  (* the state of the compartment: its variables that are not const *)
   let state = List.filter_map (fun (_, (n : Boundary.node)) ->
       let v = n.n_var in
       let const = match v.v_ty.desc with
@@ -858,57 +858,57 @@ let preamble () =
   let size = Typing.Cprint.ty_decl (Ty.size_t ()) in
   String.concat "\n" [
     "/* Fast paths of the trail, generated by commode */";
-    "extern unsigned int kernel_trail_live_epoch;";
-    "#ifndef KERNEL_TRAIL_ARENA_BITS";
+    "extern unsigned int retcon_trail_live_epoch;";
+    "#ifndef RETCON_TRAIL_ARENA_BITS";
     "#if __SIZEOF_POINTER__ == 4";
-    "#define KERNEL_TRAIL_ARENA_BITS 31";
+    "#define RETCON_TRAIL_ARENA_BITS 31";
     "#else";
-    "#define KERNEL_TRAIL_ARENA_BITS 38";
+    "#define RETCON_TRAIL_ARENA_BITS 38";
     "#endif";
     "#endif";
-    "#ifndef KERNEL_TRAIL_GEN_BITS";
-    "#define KERNEL_TRAIL_GEN_BITS 8";
+    "#ifndef RETCON_TRAIL_GEN_BITS";
+    "#define RETCON_TRAIL_GEN_BITS 8";
     "#endif";
-    "#if KERNEL_TRAIL_GEN_BITS == 8";
-    "typedef unsigned char kernel_trail_gen_t;";
+    "#if RETCON_TRAIL_GEN_BITS == 8";
+    "typedef unsigned char retcon_trail_gen_t;";
     "#else";
-    "typedef unsigned short kernel_trail_gen_t;";
+    "typedef unsigned short retcon_trail_gen_t;";
     "#endif";
-    "extern kernel_trail_gen_t kernel_trail_live_gen;";
-    Printf.sprintf "extern void *kernel_trail_store(void *, %s);" size;
-    Printf.sprintf "extern void *kernel_trail_store_in(void *, %s, void *, %s, unsigned int *);"
+    "extern retcon_trail_gen_t retcon_trail_live_gen;";
+    Printf.sprintf "extern void *retcon_trail_store(void *, %s);" size;
+    Printf.sprintf "extern void *retcon_trail_store_in(void *, %s, void *, %s, unsigned int *);"
       size size;
-    "extern char *kernel_trail_arena;";
-    "extern kernel_trail_gen_t *kernel_trail_shadow;";
-    "extern char *kernel_trail_stack_lo;";
-    Printf.sprintf "extern %s kernel_trail_stack_size;" size;
-    Printf.sprintf "static inline void *kernel_trail_log(void *p, %s n)" size;
+    "extern char *retcon_trail_arena;";
+    "extern retcon_trail_gen_t *retcon_trail_shadow;";
+    "extern char *retcon_trail_stack_lo;";
+    Printf.sprintf "extern %s retcon_trail_stack_size;" size;
+    Printf.sprintf "static inline void *retcon_trail_log(void *p, %s n)" size;
     "{";
-    "  kernel_trail_gen_t e = kernel_trail_live_gen;";
+    "  retcon_trail_gen_t e = retcon_trail_live_gen;";
     "  if (e == 0) return p;";
     "  /* one or two words of the arena, stamped in its shadow */";
-    Printf.sprintf "  %s d = (%s)p - (%s)kernel_trail_arena;" size size size;
-    Printf.sprintf "  if (d < (%s)1 << KERNEL_TRAIL_ARENA_BITS) {" size;
+    Printf.sprintf "  %s d = (%s)p - (%s)retcon_trail_arena;" size size size;
+    Printf.sprintf "  if (d < (%s)1 << RETCON_TRAIL_ARENA_BITS) {" size;
     Printf.sprintf "    %s w = d >> 3, v = (d + n - 1) >> 3;" size;
-    "    if (v - w <= 1 && kernel_trail_shadow[w] == e && kernel_trail_shadow[v] == e)";
+    "    if (v - w <= 1 && retcon_trail_shadow[w] == e && retcon_trail_shadow[v] == e)";
     "      return p;";
-    Printf.sprintf "  } else if ((%s)p - (%s)kernel_trail_stack_lo < kernel_trail_stack_size)" size size;
+    Printf.sprintf "  } else if ((%s)p - (%s)retcon_trail_stack_lo < retcon_trail_stack_size)" size size;
     "    /* the C stack */";
     "    return p;";
-    "  return kernel_trail_store(p, n);";
+    "  return retcon_trail_store(p, n);";
     "}";
     Printf.sprintf
-      "static inline void *kernel_trail_log_in(void *p, %s n, void *var, %s size, unsigned int *stamps)"
+      "static inline void *retcon_trail_log_in(void *p, %s n, void *var, %s size, unsigned int *stamps)"
       size size;
     "{";
     Printf.sprintf "  %s w = (%s)p >> 3;" size size;
-    "  if (kernel_trail_live_epoch == 0";
+    "  if (retcon_trail_live_epoch == 0";
     Printf.sprintf "      || ((((%s)p + n - 1) >> 3) == w" size;
-    Printf.sprintf "          && stamps[w - ((%s)var >> 3)] == kernel_trail_live_epoch))" size;
+    Printf.sprintf "          && stamps[w - ((%s)var >> 3)] == retcon_trail_live_epoch))" size;
     "    return p;";
-    "  return kernel_trail_store_in(p, n, var, size, stamps);";
+    "  return retcon_trail_store_in(p, n, var, size, stamps);";
     "}";
-    "struct kernel_trail_array {";
+    "struct retcon_trail_array {";
     "  char *start, *end;";
     "  unsigned int *stamps;";
     "  unsigned int fresh;";
@@ -916,28 +916,28 @@ let preamble () =
     "  int stack;";
     "};";
     (let ptr = Ty.size void_ptr in
-     Printf.sprintf "_Static_assert(sizeof(struct kernel_trail_array) <= %d * sizeof(void *), \"the caches of the arrays\");"
+     Printf.sprintf "_Static_assert(sizeof(struct retcon_trail_array) <= %d * sizeof(void *), \"the caches of the arrays\");"
        (3 + (3 * 4 + ptr - 1) / ptr));
-    Printf.sprintf "extern void *kernel_trail_store_elt(void *, %s, void *, %s);" size size;
-    Printf.sprintf "static inline void *kernel_trail_log_elt(void *p, %s n, void *cache, %s elt)"
+    Printf.sprintf "extern void *retcon_trail_store_elt(void *, %s, void *, %s);" size size;
+    Printf.sprintf "static inline void *retcon_trail_log_elt(void *p, %s n, void *cache, %s elt)"
       size size;
     "{";
-    "  struct kernel_trail_array *a = cache;";
+    "  struct retcon_trail_array *a = cache;";
     "  char *c = p;";
     "  /* elements of one word in the arena: their stamps are those of the";
     "     words, in its shadow (not for the stacks, whose dead elements are";
     "     not logged) */";
-    Printf.sprintf "  if (elt == 8 && !a->stack && (%s)(c - kernel_trail_arena) < (%s)1 << KERNEL_TRAIL_ARENA_BITS)" size size;
-    "    return kernel_trail_log(p, n);";
-    "  if (kernel_trail_live_epoch == 0";
+    Printf.sprintf "  if (elt == 8 && !a->stack && (%s)(c - retcon_trail_arena) < (%s)1 << RETCON_TRAIL_ARENA_BITS)" size size;
+    "    return retcon_trail_log(p, n);";
+    "  if (retcon_trail_live_epoch == 0";
     "      || (c >= a->start && c + n <= a->end";
-    "          && (a->fresh == kernel_trail_live_epoch";
+    "          && (a->fresh == retcon_trail_live_epoch";
     Printf.sprintf "              || ((%s)(c + n - 1 - a->start) / elt == (%s)(c - a->start) / elt"
       size size;
-    Printf.sprintf "                  && a->stamps[(%s)(c - a->start) / elt] == kernel_trail_live_epoch))))"
+    Printf.sprintf "                  && a->stamps[(%s)(c - a->start) / elt] == retcon_trail_live_epoch))))"
       size;
     "    return p;";
-    "  return kernel_trail_store_elt(p, n, cache, elt);";
+    "  return retcon_trail_store_elt(p, n, cache, elt);";
     "}";
     "";
   ]
@@ -945,15 +945,15 @@ let preamble () =
 (* The registration of all units, and the interruptible entry points *)
 let entries_file ?(io = false) ~header oc (t : Boundary.t) =
   let pr fmt = Printf.fprintf oc fmt in
-  pr "/* Registration of the state of the kernel and interruptible entry\n   points, generated by commode */\n\n";
+  pr "/* Registration of the state of the compartment and interruptible entry\n   points, generated by commode */\n\n";
   pr "#include <setjmp.h>\n#include \"%s\"\n\n" header;
-  pr "extern jmp_buf *kernel_trail_enter(void);\nextern void kernel_trail_leave(void);\nextern int kernel_trail_running(void);\n\n";
-  let kernel = List.filter (fun (tu : Boundary.tu) -> tu.kernel) t.tus in
-  List.iter (fun tu -> pr "void %s(void);\n" (register_name tu)) kernel;
-  if io then pr "void kernel_io_attach(void);\n";
-  pr "\nvoid kernel_trail_register_all(void)\n{\n";
-  List.iter (fun tu -> pr "  %s();\n" (register_name tu)) kernel;
-  if io then pr "  kernel_io_attach();\n";
+  pr "extern jmp_buf *retcon_trail_enter(void);\nextern void retcon_trail_leave(void);\nextern int retcon_trail_running(void);\n\n";
+  let compartment = List.filter (fun (tu : Boundary.tu) -> tu.compartment) t.tus in
+  List.iter (fun tu -> pr "void %s(void);\n" (register_name tu)) compartment;
+  if io then pr "void retcon_io_attach(void);\n";
+  pr "\nvoid retcon_trail_register_all(void)\n{\n";
+  List.iter (fun tu -> pr "  %s();\n" (register_name tu)) compartment;
+  if io then pr "  retcon_io_attach();\n";
   pr "}\n";
   List.iter (fun name ->
       if is_entry_function t name then begin
@@ -968,19 +968,19 @@ let entries_file ?(io = false) ~header oc (t : Boundary.t) =
         let args = String.concat ", " (List.mapi (fun i _ -> Printf.sprintf "a%d" i) params) in
         let void = Ty.is_void f.ret in
         pr "\nextern %s;\n%s\n{\n" (ty (body_name name) f.ret) (ty name f.ret);
-        (* called back by the outside during a call of the kernel, whose
+        (* called back by the outside during a call of the compartment, whose
            entry catches the interruptions *)
         if void then
-          pr "  if (kernel_trail_running()) {\n    %s(%s);\n    return;\n  }\n"
+          pr "  if (retcon_trail_running()) {\n    %s(%s);\n    return;\n  }\n"
             (body_name name) args
-        else pr "  if (kernel_trail_running())\n    return %s(%s);\n" (body_name name) args;
-        pr "  if (setjmp(*kernel_trail_enter()) != 0) {\n    kernel_trail_leave();\n";
+        else pr "  if (retcon_trail_running())\n    return %s(%s);\n" (body_name name) args;
+        pr "  if (setjmp(*retcon_trail_enter()) != 0) {\n    retcon_trail_leave();\n";
         if void then begin
-          pr "    return;\n  }\n  %s(%s);\n  kernel_trail_leave();\n" (body_name name) args
+          pr "    return;\n  }\n  %s(%s);\n  retcon_trail_leave();\n" (body_name name) args
         end else begin
           let decl n = Typing.Cprint.ty_decl ~name:n f.ret in
           pr "    %s = {0};\n    return z;\n  }\n" (decl "z");
-          pr "  %s = %s(%s);\n  kernel_trail_leave();\n  return r;\n" (decl "r")
+          pr "  %s = %s(%s);\n  retcon_trail_leave();\n  return r;\n" (decl "r")
             (body_name name) args
         end;
         pr "}\n"
@@ -989,7 +989,7 @@ let entries_file ?(io = false) ~header oc (t : Boundary.t) =
 
 let report ?annotations oc t =
   let l = buffer_prims ?annotations t in
-  Printf.fprintf oc "\nPrimitives that may write kernel buffers of unknown extent, not annotated (%d):\n"
+  Printf.fprintf oc "\nPrimitives that may write compartment buffers of unknown extent, not annotated (%d):\n"
     (List.length l);
   List.iter (fun (name, params) ->
       Printf.fprintf oc "  %s: %s\n" name

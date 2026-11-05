@@ -1,7 +1,7 @@
 /* checkpoints, stores into the thread and the heap, backtracks */
 #include <stdio.h>
-#include "kernel.h"
-#include "kernel_trail.h"
+#include "compartment.h"
+#include "retcon_trail.h"
 
 static void run(void)
 {
@@ -19,23 +19,23 @@ int main(void)
   init();
   push(1);
   call(10);
-  kernel_checkpoint_t c = kernel_trail_checkpoint();
+  retcon_checkpoint_t c = retcon_trail_checkpoint();
   long s = state();
-  unsigned long long h = kernel_trail_hash();
+  unsigned long long h = retcon_trail_hash();
   run();
-  printf("after the run: changed %d, %zu words logged\n", state() != s, kernel_trail_logged());
+  printf("after the run: changed %d, %zu words logged\n", state() != s, retcon_trail_logged());
   long s2 = state();
-  kernel_checkpoint_t c2 = kernel_trail_checkpoint();
+  retcon_checkpoint_t c2 = retcon_trail_checkpoint();
   ret();
   ret();
   push(6);
   put(1, 7);
-  kernel_trail_backtrack(c2);
+  retcon_trail_backtrack(c2);
   printf("backtracked to the second: same %d\n", state() == s2);
-  kernel_trail_backtrack(c);
-  printf("backtracked to the first: same %d, same state %d\n", state() == s, kernel_trail_hash() == h);
+  retcon_trail_backtrack(c);
+  printf("backtracked to the first: same %d, same state %d\n", state() == s, retcon_trail_hash() == h);
   run();
   printf("replayed: same %d\n", state() == s2);
-  kernel_trail_release(c);
+  retcon_trail_release(c);
   return 0;
 }

@@ -1,22 +1,22 @@
-(* Tags: a 32-bit tag carried by the values of a kernel along its data flow,
+(* Tags: a 32-bit tag carried by the values of a compartment along its data flow,
    such as the place of the source each token of TeX comes from.
 
-   The tags are stored next to the values, in ordinary memory of the kernel
+   The tags are stored next to the values, in ordinary memory of the compartment
    (which the trail then backtracks like the rest):
    - a tagged variable [v] (global, static or local, or a parameter) has a
      companion [v__tag], declared next to each of its declarations;
-   - a tagged parameter of a function of the kernel is followed, at the end
+   - a tagged parameter of a function of the compartment is followed, at the end
      of the parameters, by its tag;
-   - a function whose result is tagged sets [kernel_tag_ret] before it
+   - a function whose result is tagged sets [retcon_tag_ret] before it
      returns, read right after the call;
-   - a tagged field of the elements of an array of the kernel, pointed to
+   - a tagged field of the elements of an array of the compartment, pointed to
      by a variable [VAR] ([VAR[i].f]), has its tags in a plane,
-     [kernel_tags__VAR], of the tags of the fields of each element, in
+     [retcon_tags__VAR], of the tags of the fields of each element, in
      order: the plane is reallocated wherever [VAR] is assigned, from the
      size of the allocation.
    What is tagged comes from the annotations: the variables given, the
    fields of arrays, and what receives their values through copies and
-   arithmetic, found by a fixpoint over all the units of the kernel: a
+   arithmetic, found by a fixpoint over all the units of the compartment: a
    variable assigned (or initialized with) a tagged value, the parameters
    receiving tagged arguments in a direct call, the results of the
    functions returning tagged values. Only integer variables are tagged,
@@ -27,7 +27,7 @@
    variable or field read, of the first tagged operand of an arithmetic
    operation, of the result of a call; or else the ambient tag, a variable
    given by the annotations (the place in the input being read, for TeX).
-   [kernel_tag_of(x)], a function of the kernel, is the tag of [x]
+   [retcon_tag_of(x)], a function of the compartment, is the tag of [x]
    (outside of this pass, the ambient tag). A compound assignment or an
    increment keeps the tag. A store into a part of an element overlapping
    a tagged field gives the field the ambient tag; a copy of a whole
@@ -41,17 +41,17 @@
    stale tag, a missed site.
 
    Annotations, one per line, # starts a comment:
-   - [ambient VAR]: the ambient tag, a variable of the kernel;
-   - [tagged VAR...]: integer variables of the kernel that are tagged;
+   - [ambient VAR]: the ambient tag, a variable of the compartment;
+   - [tagged VAR...]: integer variables of the compartment that are tagged;
    - [field VAR PATH]: the field PATH (members separated by dots) of the
      elements of the array that VAR, a pointer variable, points to is
      tagged; without PATH, the elements themselves (integers);
    - [place VAR PATH]: as [field], but the tag stored is that of the index
      of the element, where it is named (the place of a definition, for
      the table of equivalents of TeX), and reading the field gives no tag;
-     [kernel_tag_at(lvalue)] is the tag of a place (or of a tagged
+     [retcon_tag_at(lvalue)] is the tag of a place (or of a tagged
      variable or field);
-   - [outside FUNC...]: functions of the kernel called by code that the
+   - [outside FUNC...]: functions of the compartment called by code that the
      pass does not see (objects linked as they are): their parameters
      and results are not tagged, to keep their types.
 
@@ -127,7 +127,7 @@ let hash_fn = lazy (runtime_fn "tag_hash" uint [llong])
 let check_fn = lazy (runtime_fn "tag_check" llong [llong; uint; Ty.ptr Ty.char])
 
 let ret_var = lazy
-  { v_name = "kernel_tag_ret"; v_id = fresh_id (); v_ty = uint; v_storage = Extern;
+  { v_name = "retcon_tag_ret"; v_id = fresh_id (); v_ty = uint; v_storage = Extern;
     v_global = true; v_align = None; v_defined = false }
 
 let taggable_ty t = match t.desc with
@@ -271,11 +271,11 @@ type t = {
   check : bool;
   bases : (Boundary.sym, base) Hashtbl.t;
   tagged : (loc, unit) Hashtbl.t;
-  (* the functions defined in the kernel, with their parameters *)
+  (* the functions defined in the compartment, with their parameters *)
   defs : (Boundary.sym, var list) Hashtbl.t;
   (* the functions whose parameters and results may be tagged *)
   open_fns : (Boundary.sym, unit) Hashtbl.t;
-  (* the global variables defined in the kernel *)
+  (* the global variables defined in the compartment *)
   globals : (Boundary.sym, unit) Hashtbl.t;
 }
 
@@ -373,7 +373,7 @@ let rec carries t e = match e.e with
 let mark t l changed =
   if not (is_tagged t l) then (Hashtbl.replace t.tagged l (); changed := true)
 
-(* Over the programs of the kernel: [expr] on each expression of the
+(* Over the programs of the compartment: [expr] on each expression of the
    bodies, [ret f e] on each value [e] returned by the function [f], [init
    v e] on each variable [v] initialized with [e] *)
 let iter_programs (programs : program list) ~expr ~ret ~init =
@@ -403,7 +403,7 @@ let call_params t f args =
     (try List.combine (Hashtbl.find t.defs (sym v)) args with Invalid_argument _ -> [])
   | _ -> []
 
-(* The fixpoint of the tagged places over the programs of the kernel *)
+(* The fixpoint of the tagged places over the programs of the compartment *)
 let infer t (programs : program list) =
   let changed = ref true in
   let flow lv rhs =
@@ -440,7 +440,7 @@ let rec sources t e acc = match e.e with
 
 (* Only the tags that may be used are kept: those of the places from which
    a tag flows to a use (a store into a tagged field, the index of a store
-   into a place, an argument of kernel_tag_of), or of the variables
+   into a place, an argument of retcon_tag_of), or of the variables
    annotated as tagged. The others (the pointers read from a field that
    also holds tokens) cost without being seen. *)
 let prune t (programs : program list) =
@@ -460,7 +460,7 @@ let prune t (programs : program list) =
        | _ -> ())
     | Call (f, args) ->
       (match callee f with
-       | Some v when v.v_name = "kernel_tag_of" -> List.iter uses args
+       | Some v when v.v_name = "retcon_tag_of" -> List.iter uses args
        | _ -> List.iter (fun (p, a) -> flow (var_expr p) a) (call_params t f args))
     | _ -> () in
   iter_programs programs ~expr ~ret:(fun f e -> edge (Ret f) e)
@@ -488,7 +488,7 @@ let referenced_names (programs : program list) =
       | _ -> ())) programs;
   Hashtbl.fold (fun n () acc -> n :: acc) names []
 
-(* The analysis of the kernel, given the programs of its units and the
+(* The analysis of the compartment, given the programs of its units and the
    names used by the outside *)
 let analyze ~check (a : annotations) (programs : program list) ~outside_names =
   let t = { a; check; bases = Hashtbl.create 7; tagged = Hashtbl.create 97;
@@ -536,7 +536,7 @@ let analyze ~check (a : annotations) (programs : program list) ~outside_names =
   let find directive name =
     match Hashtbl.find_opt by_name name with
     | Some v -> v
-    | None -> failwith (Printf.sprintf "annotation %s %s: not a variable of the kernel"
+    | None -> failwith (Printf.sprintf "annotation %s %s: not a variable of the compartment"
                           directive name) in
   ignore (find "ambient" a.ambient);
   List.iter (fun name ->
@@ -544,7 +544,7 @@ let analyze ~check (a : annotations) (programs : program list) ~outside_names =
       match loc_of_var t v with
       | Some l -> Hashtbl.replace t.tagged l ()
       | None ->
-        failwith (Printf.sprintf "annotation tagged %s: not an integer variable of the kernel (defined: %b)"
+        failwith (Printf.sprintf "annotation tagged %s: not an integer variable of the compartment (defined: %b)"
                     name (Hashtbl.mem t.globals (sym v))))
     a.tagged;
   List.iter (fun (name, path, place) ->
@@ -591,7 +591,7 @@ let companion ~suffix ~prefix ty v =
     c
 
 let shadow v = companion ~prefix:"" ~suffix:"__tag" uint v
-let plane_var v = companion ~prefix:"kernel_tags__" ~suffix:"" (Ty.ptr uint) v
+let plane_var v = companion ~prefix:"retcon_tags__" ~suffix:"" (Ty.ptr uint) v
 
 (* per function *)
 type ctx = {
@@ -605,7 +605,7 @@ type ctx = {
 }
 
 let temp ctx ty =
-  let v = local "kernel_tag_t" (unqual ty) in
+  let v = local "retcon_tag_t" (unqual ty) in
   ctx.temps := v :: !(ctx.temps);
   v
 
@@ -674,7 +674,7 @@ let rec tr t ctx ?(lv = false) e : expr * expr option =
       let str = Expr.mk (Ty.mk (Array (Ty.char, Some (String.length site + 1))))
           (String (Narrow, List.init (String.length site) (fun i -> Char.code site.[i]))) in
       (* the tag is read after the value, whose index it may use *)
-      let v = local "kernel_tag_c" llong in
+      let v = local "retcon_tag_c" llong in
       cast e.ty (stmt_expr llong
                    [decl v (Some (cast llong e'));
                     S_expr (Boundary.call_of (Lazy.force check_fn)
@@ -774,7 +774,7 @@ and update t _ctx e' _l l' tl =
     (* the place is pure: the operand of an increment of a tagged place *)
     if not (Log.pure l') then e', tl
     else
-      let v = local "kernel_tag_v" (unqual e'.ty) in
+      let v = local "retcon_tag_v" (unqual e'.ty) in
       stmt_expr v.v_ty [decl v (Some e'); S_expr (assign tag (hash l'));
                         S_expr (var_expr v)], tl
   | _ -> e', tl
@@ -784,7 +784,7 @@ and store t ctx e l rhs =
   let plain () = { e with e = Assign (None, fst (tr t ctx ~lv:true l), rhs') }, None in
   (* a store of [rhs'] into [l'], with the tag stores [tags] (given the
      stored value) after it: the stores into a plane are not logged, the
-     trail logs the tags of an element with its words (kernel_trail.h), so
+     trail logs the tags of an element with its words (retcon_trail.h), so
      they follow the store into the element. A tagged variable gets its
      tag before (its shadow is logged on its own). *)
   let general ?(before = false) pre l' tags tags_after =
@@ -797,7 +797,7 @@ and store t ctx e l rhs =
         | [] -> commas (pre @ [x])
         | ts -> commas (pre @ [x] @ ts @ [cast l.ty rhs'])
     else
-      let v = local "kernel_tag_v" ty in
+      let v = local "retcon_tag_v" ty in
       let value () = var_expr v in
       let store = [S_expr { e with e = Assign (None, l', value ()) }] in
       let ts = List.map (fun x -> S_expr x) (tags value) in
@@ -902,7 +902,7 @@ and allocation t ctx e v rhs' =
       let name = if String.starts_with ~prefix:Log.prefix name
         then String.sub name (String.length Log.prefix) (String.length name - String.length Log.prefix)
         else name in
-      let sized a = let n = local "kernel_tag_n" s in decl n (Some (cast s a)), var_expr n in
+      let sized a = let n = local "retcon_tag_n" s in decl n (Some (cast s a)), var_expr n in
       begin match name, args with
         | "malloc", [n] ->
           let d, n = sized n in [d], n, { call with e = Call (f, [n]) }, 0
@@ -942,13 +942,13 @@ and call t ctx e f args =
         S_expr (assign (var_expr (shadow v)) (fresh t ctx (var_expr v)))) written in
     if Ty.is_void e.ty then stmt_expr e.ty (S_expr c :: fresh_tags), tag
     else
-      let r = local "kernel_tag_r" (unqual e.ty) in
+      let r = local "retcon_tag_r" (unqual e.ty) in
       stmt_expr r.v_ty (decl r (Some c) :: fresh_tags @ [S_expr (var_expr r)]), tag
   end
 
 and call_ t ctx e f args =
   match callee f with
-  | Some v when v.v_name = "kernel_tag_at" ->
+  | Some v when v.v_name = "retcon_tag_at" ->
     (* the tag stored for a place: a variable, or a field of an element *)
     begin match args with
       | [a] ->
@@ -965,15 +965,15 @@ and call_ t ctx e f args =
              | _ -> None)
           | _ -> None in
         cast e.ty (Option.value tag ~default:(int_const uint 0)), None
-      | _ -> failwith "kernel_tag_at: one argument"
+      | _ -> failwith "retcon_tag_at: one argument"
     end
-  | Some v when v.v_name = "kernel_tag_of" ->
+  | Some v when v.v_name = "retcon_tag_of" ->
     begin match args with
       | [a] ->
         let a', ta = tr t ctx a in
         let tag = tag_or t ctx ta a' in
         (if Log.pure a' then cast e.ty tag else comma a' (cast e.ty tag)), None
-      | _ -> failwith "kernel_tag_of: one argument"
+      | _ -> failwith "retcon_tag_of: one argument"
     end
   | Some v when Hashtbl.mem t.open_fns (sym v) && Hashtbl.mem t.defs (sym v)
                 && List.length (Hashtbl.find t.defs (sym v)) = List.length args ->
@@ -988,7 +988,7 @@ and call_ t ctx e f args =
       let pre, vals = if all_pure then [], List.map fst args'
         else
           let l = List.map2 (fun (a, _) p ->
-              let x = local "kernel_tag_a" (unqual p.v_ty) in
+              let x = local "retcon_tag_a" (unqual p.v_ty) in
               decl x (Some a), var_expr x) args' params in
           List.map fst l, List.map snd l in
       let tags = List.concat (List.map2 (fun ((_, ta), x) (p, tagged) ->
@@ -999,7 +999,7 @@ and call_ t ctx e f args =
         (if pre = [] then c else stmt_expr e.ty (pre @ [S_expr c])), None
       else begin
         let tv = temp ctx uint in
-        let r = local "kernel_tag_r" (unqual e.ty) in
+        let r = local "retcon_tag_r" (unqual e.ty) in
         stmt_expr r.v_ty (pre @ [decl r (Some c);
                                  S_expr (assign (var_expr tv) (var_expr (Lazy.force ret_var)));
                                  S_expr (var_expr r)]),
@@ -1055,7 +1055,7 @@ and stmt t ctx s =
         if Log.pure x' && not t.check then
           S_return (Some (comma (assign rv (tag_or t ctx tx x')) x'))
         else
-          let v = local "kernel_tag_v" (unqual x.ty) in
+          let v = local "retcon_tag_v" (unqual x.ty) in
           S_return (Some (stmt_expr v.v_ty [decl v (Some x');
                                             S_expr (assign rv (tag_or t ctx tx (var_expr v)));
                                             S_expr (var_expr v)]))
@@ -1091,7 +1091,7 @@ let tagged_fn_ty t v params =
     { ty with desc = Func { f with params = f.params @ extra } }
   | _ -> ty
 
-(* Transform the programs of the units of the kernel *)
+(* Transform the programs of the units of the compartment *)
 let transform t (programs : program list) =
   let first = ref true in
   List.map (fun (p : program) ->

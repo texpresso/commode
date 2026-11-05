@@ -1,7 +1,7 @@
-(* Make a kernel resumable at a label of one of its functions.
+(* Make a compartment resumable at a label of one of its functions.
 
-   Checkpoints are taken only between kernel calls. To checkpoint during a
-   long computation, the kernel yields at a given label, FUNC:LABEL, and
+   Checkpoints are taken only between compartment calls. To checkpoint during a
+   long computation, the compartment yields at a given label, FUNC:LABEL, and
    its entry point returns; calling it again resumes the computation
    there.
 
@@ -11,15 +11,15 @@
    other call sites of a function of the chain, and its address, go to a
    copy without the resume points, NAME__plain, when the chain goes
    through only one of its callers. Then:
-   - at LABEL, if the runtime says it is time to yield, the kernel is
+   - at LABEL, if the runtime says it is time to yield, the compartment is
      marked suspended and FUNC returns; each function of the chain returns
-     right after its call to the next one when the kernel is suspended;
+     right after its call to the next one when the compartment is suspended;
    - each function of the chain starts by jumping back to its resume
-     point, its call to the next one, or LABEL for FUNC, when the kernel
+     point, its call to the next one, or LABEL for FUNC, when the compartment
      is suspended;
    - the locals that may be live at the resume point, those declared
      before it in the blocks enclosing it, and the parameters, become
-     static variables: part of the state of the kernel, saved by the trail.
+     static variables: part of the state of the compartment, saved by the trail.
      The functions of the chain are not recursive, so this does not change
      their meaning.
    This runs before the boundary analysis, which then sees the new
@@ -27,7 +27,7 @@
 
 open Typing.Types
 
-let prefix = "kernel_trail_"
+let prefix = "retcon_trail_"
 
 let runtime_var name ty =
   { v_name = prefix ^ name; v_id = fresh_id (); v_storage = Extern; v_global = true;
@@ -61,7 +61,7 @@ type fn = {
    unit and id *)
 let key unit v = if Boundary.is_external v then `Ext v.v_name else `Int (unit, v.v_id)
 
-(* The call sites of the functions of the kernel: callee key -> (caller,
+(* The call sites of the functions of the compartment: callee key -> (caller,
    is it a direct call) list *)
 let call_sites programs =
   let sites = Hashtbl.create 997 in
@@ -97,7 +97,7 @@ let find_function programs name =
     programs;
   match !found with
   | [f] -> f
-  | [] -> fail "no function '%s' in the kernel" name
+  | [] -> fail "no function '%s' in the compartment" name
   | _ -> fail "several functions '%s'" name
 
 let same_caller a b = a.unit = b.unit && a.var == b.var
@@ -260,7 +260,7 @@ let rec map_target target f s =
     | S_skip | S_expr _ | S_decl _ | S_goto _ | S_break | S_continue | S_return _
     | S_goto_computed _ | S_asm _ -> s
 
-let resume_label = "kernel_resume"
+let resume_label = "retcon_resume"
 
 (* Split [T x = next(...);] into [T x; x = next(...);], in the same block *)
 let rec split_call_decls next s =
@@ -398,7 +398,7 @@ let copy_fn v' (d : decl) = match d with
     D_func { fd with var = v'; params = List.map snd fresh; body }
   | _ -> assert false
 
-(* Make the kernel resumable at [func]:[label] *)
+(* Make the compartment resumable at [func]:[label] *)
 let transform ~entries ~func ~label (programs : program list) =
   let f = find_function programs func in
   let chain, cloned = chain ~entries programs f in

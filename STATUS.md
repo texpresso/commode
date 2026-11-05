@@ -1,6 +1,9 @@
 # Status (2026-11-04)
 
-The specification of the annotations is in `doc/annotations.md`.
+The specification of the annotations is in `doc/annotations.md`, which
+starts with the vocabulary: commode's core delimits a *compartment*, and
+*retcon* is the tool that makes it backtrackable (formerly "the kernel"
+and `kernel_*`).
 
 Platforms: this has only been run on **Linux x86-64**, natively, and on
 wasm32. It is not shown to work on all major OSes:
@@ -40,7 +43,7 @@ wasm32. It is not shown to work on all major OSes:
 - Everything on, with a checkpoint live: **+58–77%** over the stock engine.
 - Memory: about +175 MB of fixed overhead.
 
-Use `KERNEL_START=1 KERNEL_WALKS=-1 KERNEL_HASH=0` to time a run with a
+Use `RETCON_START=1 RETCON_WALKS=-1 RETCON_HASH=0` to time a run with a
 checkpoint live. With a checkpoint and the default walks, the driver
 typesets the document a second time.
 
@@ -48,7 +51,7 @@ typesets the document a second time.
 
 **The mechanisms are generic C.** No part of commode knows about TeX:
 - the C11/GNU front end and printer;
-- the boundary analysis (the kernel, its primitives, the interface);
+- the boundary analysis (the compartment, its primitives, the interface);
 - the trail;
 - resumption at a label;
 - stop-flag polls;
@@ -60,8 +63,8 @@ LuaTeX already shows the reach: it contains Lua 5.3, LPeg, mplib,
 FontForge parts and pplib.
 
 **The assumptions shape what it fits**:
-- a single-threaded kernel;
-- checkpoints only between kernel calls, so the C stack never needs
+- a single-threaded compartment;
+- checkpoints only between compartment calls, so the C stack never needs
   restoring;
 - no re-entry from primitives;
 - deterministic behaviour given the inputs;
@@ -99,18 +102,18 @@ What they enable:
   - `field` or `place` on an array not assigned from an allocation;
   - a missing `ambient`.
 - **Warnings in the report:**
-  - primitives that may write kernel buffers of unknown extent and have
+  - primitives that may write compartment buffers of unknown extent and have
     no annotation. XeTeX has 0; LuaTeX still has 20, including `mkstemp`,
     `zzip_fread` and `png_read_row`.
-  - kernel functions passed to primitives as callbacks, which could
-    re-enter the kernel.
+  - compartment functions passed to primitives as callbacks, which could
+    re-enter the compartment.
   - primitive variables.
 - **Not checked statically:** the meaning of `gives`, `reads` and
   `deferred`; the liveness claims of `stack`, `gap` and `transient`; the
   sizes given to `writes`.
 
 **With an instrumented build:**
-- **Random walks** check the file hashes and the kernel-state hashes at
+- **Random walks** check the file hashes and the compartment-state hashes at
   every step, and compare the final outputs with the stock engine. They
   catch:
   - unlogged writes;
@@ -120,7 +123,7 @@ What they enable:
 - **`-tag-check`** catches stores the tag pass missed.
 - **The input clock check** verifies that the tags point at the right
   source characters.
-- **`KERNEL_DUMP`** locates the word that differs.
+- **`RETCON_DUMP`** locates the word that differs.
 
 ## 5. Limitations on wasm
 
@@ -149,9 +152,9 @@ what exists now:
 
 | Work | Effort | Notes |
 |---|---|---|
-| Link the kernel into the driver; checkpoints replace fork; kernel_io served from the editor's buffers | **done** | TeXpresso's `feat/commode-tags` branch, `src/frontend/engine_kernel.c` (`make KERNEL=DIR`, the library from `LIB=DIR tools/check-texpresso-kernel`). An edit backtracks to the last checkpoint before the offset changed. Stream mode and promised files still use the fork engine. |
+| Link the compartment into the driver; checkpoints replace fork; retcon_io served from the editor's buffers | **done** | TeXpresso's `feat/commode-tags` branch, `src/frontend/engine_retcon.c` (`make COMPARTMENT=DIR`, the library from `LIB=DIR tools/check-texpresso-retcon`). An edit backtracks to the last checkpoint before the offset changed. Stream mode and promised files still use the fork engine. |
 | A checkpoint budget, and interruption on keystrokes | ~1 week | Thinning and packing exist; the stop flag is set from the UI thread. |
-| Character-accurate positions in the viewer | **done** | `dvi_interp` reads op 250 and reports tagged glyphs; click → character and cursor → glyph replace SyncTeX for the kernel engine (the Emacs protocol carries the column). Ligatures are approximate. |
+| Character-accurate positions in the viewer | **done** | `dvi_interp` reads op 250 and reports tagged glyphs; click → character and cursor → glyph replace SyncTeX for the compartment engine (the Emacs protocol carries the column). Ligatures are approximate. |
 | Tag coverage for rules and OpenType math | days | Native words and TFM characters (hyphenated words included) carry tags. |
 | Completion and go-to-definition | 1–2 weeks | Query at a checkpoint: the hash table and eqtb meanings, with `place` tags giving each definition's source position. LaTeX-level extras (environments, labels) come on top. |
 | Emacs: completion-at-point, xref, click in the viewer → character, cursor → glyph | ~1 week | Extends TeXpresso's existing Emacs protocol. |

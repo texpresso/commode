@@ -4,7 +4,7 @@ restore the free lists and the contents of the reused blocks, and the
 replays get the same addresses.
 
   $ R=../../runtime
-  $ gcc -std=gnu11 -Wall -Werror -I $R alloc.c $R/kernel_trail.c -o run && ./run
+  $ gcc -std=gnu11 -Wall -Werror -I $R alloc.c $R/retcon_trail.c -o run && ./run
   reused the freed block: 1
   realloc in place: 1, moved: 1
   backtracked: kept is "kept", same state 1
