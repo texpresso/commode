@@ -904,12 +904,13 @@ and allocation t ctx e v rhs' =
         else name in
       let sized a = let n = local "retcon_tag_n" s in decl n (Some (cast s a)), var_expr n in
       begin match name, args with
-        | "malloc", [n] ->
+        (* kpathsea's (web2c, LuaTeX) exit on failure: the same sizes *)
+        | ("malloc" | "xmalloc"), [n] ->
           let d, n = sized n in [d], n, { call with e = Call (f, [n]) }, 0
-        | "calloc", [n; m] ->
+        | ("calloc" | "xcalloc"), [n; m] ->
           let d, n = sized n and d', m = sized m in
           [d; d'], Expr.mk s (Binop (Mul, n, m)), { call with e = Call (f, [n; m]) }, 0
-        | "realloc", [p; n] ->
+        | ("realloc" | "xrealloc"), [p; n] ->
           let d, n = sized n in [d], n, { call with e = Call (f, [p; n]) }, 1
         | _ -> fail ()
       end
@@ -1131,6 +1132,14 @@ let transform t (programs : program list) =
               | Some params when Hashtbl.mem t.open_fns fsym ->
                 let ty = tagged_fn_ty t var params in
                 var.v_ty <- ty;
+                (* the prototype keeps its own spelling of the types (those
+                   of the definition may be typedefs declared after it), with
+                   the tag parameters added *)
+                let ty = match dv.ty.desc, ty.desc with
+                  | Func f, Func g when List.length f.params = List.length params ->
+                    let extra = List.filteri (fun i _ -> i >= List.length params) g.params in
+                    { dv.ty with desc = Func { f with params = f.params @ extra } }
+                  | _ -> ty in
                 [D_var { dv with ty }]
               | _ -> [d]
             end
