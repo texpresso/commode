@@ -268,6 +268,6 @@ What is not checked statically:
 |---|---|---|
 | Trail directives | 27 (1 gives, 7 writes, 3 reads, 2 deferred, 1 transient, 1 stack, 1 gap, 1 snapshot-up-to, 10 array listing ~70 arrays) | 29 (19 alias for the kpathsea/zlib shims, 9 writes, 1 untracked) |
 | Of which needed for correctness | 13 (gives, writes, reads, deferred, transient) | 28 (alias, writes) |
-| Tag directives | 7 | none (tags not applied yet) |
+| Tag directives | 7 | 3 (tools/luatex/luatex.tags: ambient, tagged, the tokens of `fixmem`) |
 | Command line | `-poll main_control -poll get_next -resume main_control:big_switch -io` | `-resume main_control:big_switch -io` |
-| Source patches | input clock: ~960 lines of diff, the feature itself, not instrumentation | lua53.patch (580 lines of diff: volatile thread state, TValues copied without padding), luatexdir.patch (48: label, empty ffi, a zeroed array) |
+| Source patches | input clock: ~960 lines of diff, the feature itself, not instrumentation | lua53.patch (580 lines of diff: volatile thread state, TValues copied without padding), luatexdir.patch (48: label, empty ffi, a zeroed array); luatex-input-clock.patch (the input clock, with `CLOCK=1`/`TAGS=1`) |
