@@ -20,7 +20,7 @@ wasm32. It is not shown to work on all major OSes:
 |---|---|
 | **TeXpresso's XeTeX** | Backtrackable, resumable, interruptible, with restorable I/O, tagged tokens, macro-call contexts and node tags. Clean on the 6-document corpus with random walks, native and wasm: byte-identical outputs, 0 hash mismatches. |
 | **Upstream XeTeX** (TeX Live's web2c `xetexdir`) | **Not attempted.** The LuaTeX work already covers the web2c and kpathsea parts, and the trail annotations mostly carry over (renamed arrays). Porting the input clock patch is the real work: it's written against Tectonic's C, not WEB change files. |
-| **LuaTeX 1.27** | Backtrackable, resumable, restorable I/O, native and wasm. Walks clean on hello, long and big100; the wasm DVIs are identical to native. Input clock and tags, native only (doc/luatex-clock.md): 98% of big100's glyphs at their character, walks clean with tags, +7–10%; with the macro-call contexts. **No polls**, so a step can't be interrupted partway, which a long Lua callback would need. kpathsea and zlib stay outside behind shims. A new release goes through `tools/luatex/import` (doc/luatex-import.md). |
+| **LuaTeX 1.27** | Backtrackable, resumable, restorable I/O, native and wasm. Walks clean on hello, long and big100; the wasm DVIs are identical to native. Input clock and tags, native and wasm (doc/luatex-clock.md): 98% of big100's glyphs at their character, walks clean with tags, +7–10%; with the macro-call contexts, and the driver's queries, histories of meanings and catcodes, and errors of XeTeX's patch. Not in texpresso.app yet. **No polls**, so a step can't be interrupted partway, which a long Lua callback would need. kpathsea and zlib stay outside behind shims. A new release goes through `tools/luatex/import` (doc/luatex-import.md). |
 
 | Feature | XeTeX (TeXpresso) | LuaTeX |
 |---|---|---|
@@ -28,8 +28,9 @@ wasm32. It is not shown to work on all major OSes:
 | Resume at `big_switch` (stepping) | yes | yes |
 | Stop flag (interrupt mid-step) | yes (`main_control`, `get_next`) | no |
 | Restorable I/O, deferred commits | yes | yes |
-| Tagged tokens (input clock) | yes | yes, native |
-| Macro-call contexts | yes | yes, native |
+| Tagged tokens (input clock) | yes | yes |
+| Macro-call contexts | yes | yes |
+| Driver queries (control sequences, catcodes), histories, errors | yes | yes |
 | Tags into the output (XDV op 250) | native words and TFM characters (math characters included); not rules | glyphs (math characters included), in the DVI; not rules |
 | wasm32 | yes | yes |
 
