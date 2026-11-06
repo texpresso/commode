@@ -566,6 +566,12 @@ let print_unit ?transform names oc t tu =
         None
       | D_var {var; _} when is_external var && data var.v_name <> None ->
         Some (extern_decl (Option.get (data var.v_name)))
+      (* a renamed function primitive is defined by the defaults, not
+         imported from a DLL *)
+      | D_var ({var; spec; _} as r) when renaming names t var <> None ->
+        let keep a = a <> "dllimport" && a <> "__dllimport__" in
+        Some (D_var {r with spec = { spec with attrs = List.filter keep spec.attrs;
+                                               decl_attrs = List.filter keep spec.decl_attrs }})
       | d -> Some d)
       tu.program in
   let program = Typing.Rewrite.program through_accessor program in
