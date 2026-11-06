@@ -1302,11 +1302,11 @@ let predefined (t : Target.t) =
     "__SIZEOF_SIZE_T__", string_of_int (size t.size_t);
     "__SIZEOF_PTRDIFF_T__", string_of_int (size t.ptrdiff_t);
     "__SIZEOF_WCHAR_T__", string_of_int (size t.wchar_t);
-    "__SIZEOF_WINT_T__", "4";
+    "__SIZEOF_WINT_T__", string_of_int (size t.wint_t);
     "__SIZE_TYPE__", type_name t.size_t;
     "__PTRDIFF_TYPE__", type_name t.ptrdiff_t;
     "__WCHAR_TYPE__", type_name t.wchar_t;
-    "__WINT_TYPE__", "unsigned int";
+    "__WINT_TYPE__", type_name t.wint_t;
     "__CHAR16_TYPE__", type_name t.char16_t;
     "__CHAR32_TYPE__", type_name t.char32_t;
     "__INTMAX_TYPE__", type_name intmax;
@@ -1319,7 +1319,7 @@ let predefined (t : Target.t) =
     "__PTRDIFF_MAX__", max t.ptrdiff_t;
     "__INTMAX_MAX__", max intmax; "__UINTMAX_MAX__", max uintmax;
     "__INTPTR_MAX__", max t.ptrdiff_t; "__UINTPTR_MAX__", max t.size_t;
-    "__WINT_MAX__", "4294967295U";
+    "__WINT_MAX__", max t.wint_t;
     "__ORDER_LITTLE_ENDIAN__", "1234"; "__ORDER_BIG_ENDIAN__", "4321";
     "__ORDER_PDP_ENDIAN__", "3412"; "__BYTE_ORDER__", "__ORDER_LITTLE_ENDIAN__";
   ]

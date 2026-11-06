@@ -773,8 +773,14 @@ array_declarator:
   { Array_star ($1, $2) }
 
 pointer:
-| range("*") type_qualifier* pointer?
-    { Pointer ($1, $2, $3) }
+| range("*") pointer_qualifier* pointer?
+    { Pointer ($1, List.filter_map Fun.id $2, $3) }
+
+(* GNU attributes after the * of a pointer (void * __attribute__
+   ((__nothrow__)) f(void), in MinGW's headers) are ignored *)
+pointer_qualifier:
+| type_qualifier { Some $1 }
+| gnu_attribute  { None }
 
 parameter_type_list:
 | save_context (* empty *) { $1, Parameters_fixed [] }

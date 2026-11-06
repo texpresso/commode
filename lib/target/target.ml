@@ -63,6 +63,7 @@ type t = {
   size_t: int_kind;
   ptrdiff_t: int_kind;
   wchar_t: int_kind;
+  wint_t: int_kind;
   char16_t: int_kind;
   char32_t: int_kind;
   va_list: va_list;
@@ -87,7 +88,7 @@ let x86_64_linux = {
   pointer = s 8 8;
   float = s 4 4; double = s 8 8; long_double = s 16 16;
   long_double_format = Ld_x87; flt_eval_method = 0;
-  size_t = Ulong; ptrdiff_t = Long; wchar_t = Int;
+  size_t = Ulong; ptrdiff_t = Long; wchar_t = Int; wint_t = Uint;
   char16_t = Ushort; char32_t = Uint;
   va_list = Va_x86_64;
   bitfields = Bitfields_itanium { unnamed_bitfields_align = false };
@@ -152,6 +153,34 @@ let x86_64_windows = {
   macros = ["_WIN32", "1"; "_WIN64", "1"; "_M_X64", "100"; "_M_AMD64", "100"];
 }
 
+(* MinGW-w64 (GCC): the LLP64 layout of Windows and its bit-fields
+   (-mms-bitfields), with the x87 long double of GCC *)
+let x86_64_mingw = {
+  x86_64_windows with
+  name = "x86_64-mingw";
+  description = "x86-64 Windows, MinGW-w64 (LLP64)";
+  long_double = s 16 16; long_double_format = Ld_x87;
+  wint_t = Ushort;
+  macros = ["_WIN32", "1"; "_WIN64", "1"; "__WIN32", "1"; "__WIN64", "1";
+            "__WIN32__", "1"; "__WIN64__", "1"; "__WINNT", "1"; "__WINNT__", "1";
+            "__MINGW32__", "1"; "__MINGW64__", "1"; "__MSVCRT__", "1"; "__SEH__", "1";
+            "__x86_64__", "1"; "__x86_64", "1"; "__amd64__", "1"; "__amd64", "1";
+            "WIN32", "1"; "WIN64", "1"; "WINNT", "1"; "_INTEGRAL_MAX_BITS", "64";
+            "__USING_MCFGTHREAD__", "1";
+            (* its headers need a GNU C (or MSVC): an old one, for fewer
+               builtins, and without the inline functions of the headers *)
+            "__GNUC__", "4"; "__GNUC_MINOR__", "2"; "__GNUC_PATCHLEVEL__", "1";
+            "__NO_INLINE__", "1";
+            (* as GCC: no typedef of __int128 by _mingw.h (commode has none) *)
+            "__SIZEOF_INT128__", "16";
+            "__declspec(x)", "__attribute__((x))";
+            (* the calling conventions: GCC ignores them on x86-64 (they are
+               attributes there, also after the * of pointers, as
+               int (__cdecl *f)(void), which the grammar does not take) *)
+            "__cdecl", ""; "_cdecl", ""; "__stdcall", ""; "_stdcall", "";
+            "__fastcall", ""; "_fastcall", ""; "__thiscall", ""; "_thiscall", ""];
+}
+
 (* Emscripten's wasm32: its long double is binary128, aligned on 8 *)
 let wasm32_emscripten = {
   x86_64_linux with
@@ -168,7 +197,7 @@ let wasm32_emscripten = {
 
 let all = [
   x86_64_linux; i386_linux; aarch64_linux; arm_linux; riscv64_linux;
-  x86_64_windows; wasm32_emscripten;
+  x86_64_windows; x86_64_mingw; wasm32_emscripten;
 ]
 
 let default = x86_64_linux
