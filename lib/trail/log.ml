@@ -126,10 +126,13 @@ let redirect names (p : program) =
     | _ -> v
   in
   let p = List.map (function
+      (* (the runtime is not in a DLL) *)
       | D_var ({var; spec; _} as d) when redirect var != var ->
-        D_var { d with var = redirect var; spec = { spec with asm_label = None } }
+        D_var { d with var = redirect var;
+                       spec = { (Boundary.not_imported spec) with asm_label = None } }
       | D_func ({var; spec; _} as d) when redirect var != var ->
-        D_func { d with var = redirect var; spec = { spec with asm_label = None } }
+        D_func { d with var = redirect var;
+                        spec = { (Boundary.not_imported spec) with asm_label = None } }
       | d -> d) p in
   Typing.Rewrite.program (fun e -> match e.e with
       | Var v -> { e with e = Var (redirect v) }

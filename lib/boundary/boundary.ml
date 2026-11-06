@@ -65,6 +65,12 @@ type sym =
 
 let is_external v = v.v_global && v.v_storage <> Static
 
+(* [spec] without dllimport (MinGW's headers): for the functions that are
+   defined in the program, not imported from a DLL *)
+let not_imported spec =
+  let keep a = a <> "dllimport" && a <> "__dllimport__" in
+  { spec with attrs = List.filter keep spec.attrs; decl_attrs = List.filter keep spec.decl_attrs }
+
 let sym_of v = if is_external v then Ext v.v_name else Int v.v_id
 
 (* A GNU inline definition: extern inline (GNU89, as __GNUC__ 4.2 implies),
@@ -582,9 +588,7 @@ let print_unit ?transform names oc t tu =
       (* a renamed function primitive is defined by the defaults, not
          imported from a DLL *)
       | D_var ({var; spec; _} as r) when renaming names t var <> None ->
-        let keep a = a <> "dllimport" && a <> "__dllimport__" in
-        Some (D_var {r with spec = { spec with attrs = List.filter keep spec.attrs;
-                                               decl_attrs = List.filter keep spec.decl_attrs }})
+        Some (D_var {r with spec = not_imported spec})
       | d -> Some d)
       tu.program in
   let program = Typing.Rewrite.program through_accessor program in
