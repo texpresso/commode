@@ -463,7 +463,10 @@ let builtin_value st b name =
 (* Expand one token read from a stream: either output it, or push the
    expansion of the macro it names *)
 let rec process st s out t context =
-  if t.kind = Ident && not t.painted then
+  if t.kind = Ident && t.text = "defined" && s.base_context = Directive
+     && (match context with Rescan _ -> true | _ -> false) then
+    defined_operator st s out t
+  else if t.kind = Ident && not t.painted then
     match lookup st t.text with
     | Some m when disabled s m -> out { t with painted = true }
     | Some m ->
@@ -483,6 +486,29 @@ and expand_stream st s out =
   match next s with
   | None -> ()
   | Some (t, context) -> process st s out t context; expand_stream st s out
+
+(* "defined" produced by the expansion of a macro in a directive operand,
+   whose operand is read unexpanded (as GCC and Clang do; C11 6.10.1/4
+   leaves it undefined): MinGW's headers use it (__INTRINSIC_PROLOG) *)
+and defined_operator st s out t =
+  let operand = match next s with
+    | Some (p, _) when is_punct_tok p "(" ->
+      begin match next s with
+        | Some (({kind = Ident; _} as n), _) ->
+          begin match next s with
+            | Some (c, _) when is_punct_tok c ")" -> Some n
+            | _ -> None
+          end
+        | _ -> None
+      end
+    | Some (({kind = Ident; _} as n), _) -> Some n
+    | _ -> None
+  in
+  match operand with
+  | Some n ->
+    let v = match lookup st n.text with Some _ -> "1" | None -> "0" in
+    out { t with kind = Number; text = v; painted = false }
+  | None -> report st Err (site t) "operator \"defined\" requires an identifier"
 
 and pragma_operator st s t =
   ignore (next s);
