@@ -1374,8 +1374,17 @@ static int running;
    into the compartment above (256 KB); a store elsewhere in the stack only
    takes the slow path. Called at the first allocation, near the bottom of
    the stack. Windows: the limits of the thread's stack. */
+static int stack_given;
+void retcon_trail_set_stack(void *lo, size_t size)
+{
+  retcon_trail_stack_lo = lo;
+  retcon_trail_stack_size = size;
+  stack_given = 1;
+}
+
 static void stack_span(void)
 {
+  if (stack_given) return;
 #if defined(__EMSCRIPTEN__)
   /* the stack of the program, in its memory, below its data */
   retcon_trail_stack_lo = (char *)emscripten_stack_get_end();

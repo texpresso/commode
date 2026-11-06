@@ -67,6 +67,11 @@ void retcon_trail_request_yield(void);
 /* Whether the compartment is suspended at its resume point */
 int retcon_trail_is_suspended(void);
 
+/* The stack the compartment runs on, a stack of the driver (as that of a
+   coroutine, where a primitive can wait), for the fast path of its stores:
+   by default, around the C stack at the first allocation */
+void retcon_trail_set_stack(void *lo, size_t size);
+
 /* The state of the outside of the compartment that depends on it, such as its
    files, is saved with each checkpoint and restored by the backtracks to
    it: [save] returns the saved state, given to [restore] and [release];
