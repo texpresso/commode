@@ -25,9 +25,24 @@ type config = {
   (* new names of variables and functions; a renamed declaration loses its
      asm label *)
   rename: var -> string option;
+  (* new names of the tags (and of the untagged types), typedefs and enum
+     constants, by the names they would have *)
+  rename_tag: string -> string option;
+  rename_typedef: string -> string option;
+  rename_enum_const: string -> string option;
+  (* enum constants printed as their values, outside of their definitions *)
+  enum_values: bool;
+  (* untagged types without a typedef or member to be named after, named
+     after their contents: the same in all the units that define them *)
+  stable_anonymous: bool;
 }
 
-let default_config = { explicit_casts = false; rename = (fun _ -> None) }
+let default_config = {
+  explicit_casts = false; rename = (fun _ -> None);
+  rename_tag = (fun _ -> None); rename_typedef = (fun _ -> None);
+  rename_enum_const = (fun _ -> None);
+  enum_values = false; stable_anonymous = false;
+}
 
 let current = ref default_config
 
@@ -64,17 +79,36 @@ let anonymous_name ?hint id =
     Hashtbl.add anonymous id n;
     n
 
-let compound_name c =
-  Print.struct_or_union c.c_kind ^ " " ^
-  match c.c_tag with
-  | Some tag -> tag
-  | None -> anonymous_name c.c_id
+let renamed f n = Option.value (f n) ~default:n
+
+(* The name of an untagged type after its contents *)
+let contents_name contents =
+  String.sub (Digest.to_hex (Digest.string contents)) 0 12
+
+(* The tag of a struct or union, as printed *)
+let compound_tag c =
+  renamed !current.rename_tag (match c.c_tag with
+      | Some tag -> tag
+      | None when !current.stable_anonymous && not (Hashtbl.mem anonymous c.c_id) ->
+        let members = match c.c_layout with
+          | Some l -> string_of_int l.size :: List.map (fun m ->
+              Option.value m.m_name ~default:"" ^ ":" ^ string_of_int m.m_offset) l.members
+          | None -> [] in
+        anonymous_name ~hint:(contents_name (String.concat "," (Print.struct_or_union c.c_kind :: members)))
+          c.c_id
+      | None -> anonymous_name c.c_id)
+
+let compound_name c = Print.struct_or_union c.c_kind ^ " " ^ compound_tag c
 
 let enum_name e =
   "enum " ^
-  match e.e_tag with
-  | Some tag -> tag
-  | None -> anonymous_name e.e_id
+  renamed !current.rename_tag (match e.e_tag with
+      | Some tag -> tag
+      | None when !current.stable_anonymous && not (Hashtbl.mem anonymous e.e_id) ->
+        let consts = List.map (fun (c, v) -> c ^ "=" ^ Int64.to_string v)
+            (Option.value e.e_consts ~default:[]) in
+        anonymous_name ~hint:(contents_name (String.concat "," ("enum" :: consts))) e.e_id
+      | None -> anonymous_name e.e_id)
 
 let space_before = Print.space_before
 let with_quals = Print.with_quals
@@ -167,7 +201,7 @@ let rec ty_decl ?(param=false) ?(name="") ty =
                     volatile = ty.quals.volatile && not q.volatile;
                     restrict = ty.quals.restrict && not q.restrict;
                     atomic = ty.quals.atomic && not q.atomic } in
-      Some (with_quals extra n)
+      Some (with_quals extra (renamed !current.rename_typedef n))
     | _ -> None
   in
   match alias, ty.desc with
@@ -237,7 +271,8 @@ and expr_ e =
   | Const_float (f, None) ->
     let k = match e.ty.desc with Real k | Complex k -> k | _ -> Double in
     float_literal k f
-  | Enum_const (name, _) -> p_primary, name
+  | Enum_const (_, v) when !current.enum_values -> int_const e.ty v
+  | Enum_const (name, _) -> p_primary, renamed !current.rename_enum_const name
   | String (k, units) -> p_primary, Print.string_literal k units
   | Var v -> p_primary, name_of v
   | Decay e -> expr_ e
@@ -416,9 +451,8 @@ and compound_definition n c =
   let head = Print.struct_or_union c.c_kind ^
              space_before (attributes c.c_attrs) ^
              (match c.c_tag with
-              | Some tag -> " " ^ tag
               | None when Hashtbl.mem anonymous_members c.c_id -> ""
-              | None -> " " ^ anonymous_name c.c_id) in
+              | _ -> " " ^ compound_tag c) in
   match c.c_layout with
   | None -> [indent n head]
   | Some l ->
@@ -451,7 +485,8 @@ and tag_lines n t =
         let head = indent n (enum_name e ^ " {") in
         List.iter (fun (c, _) -> bind c B_ordinary) consts;
         head
-        :: List.map (fun (c, v) -> indent (n + 1) (Printf.sprintf "%s = %s," c (value v)))
+        :: List.map (fun (c, v) -> indent (n + 1) (Printf.sprintf "%s = %s,"
+                                                      (renamed !current.rename_enum_const c) (value v)))
           consts
         @ [indent n "};"]
     end
@@ -471,7 +506,8 @@ and decl_lines n = function
     [indent n (decl ^ i ^ ";")]
   | D_typedef {name; _} when is_keyword_name name -> []
   | D_typedef {name; ty; attrs} ->
-    let line = indent n ("typedef " ^ ty_decl ~name ty ^ attributes_after attrs ^ ";") in
+    let line = indent n ("typedef " ^ ty_decl ~name:(renamed !current.rename_typedef name) ty
+                         ^ attributes_after attrs ^ ";") in
     bind name (B_typedef ty);
     [line]
   | D_tag t -> tag_lines n t

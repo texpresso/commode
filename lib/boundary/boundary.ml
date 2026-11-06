@@ -559,10 +559,11 @@ let setter names n =
 
 (* The compartment *)
 
-(* Print a compartment unit: function primitives renamed, data primitives
+(* A compartment unit: function primitives renamed, data primitives
    through their accessors, without the unreachable definitions, and with
-   the setters of the variables it defines *)
-let print_unit ?transform ?(prune = false) names oc t tu =
+   the setters of the variables it defines; and the new names of its
+   variables and functions *)
+let unit_program ?transform ?(prune = false) names t tu =
   let accessors = Hashtbl.create 7 in
   let data name = match Hashtbl.find_opt t.prims name with
     | Some p when not (is_function_prim p) ->
@@ -604,8 +605,276 @@ let print_unit ?transform ?(prune = false) names oc t tu =
     | Some n -> Some n
     | None -> renaming names t v in
   let program = if prune then Typing.Prune.program program else program in
+  program, rename
+
+(* Print a compartment unit *)
+let print_unit ?transform ?prune names oc t tu =
+  let program, rename = unit_program ?transform ?prune names t tu in
   let config = { Typing.Cprint.default_config with rename } in
   Typing.Cprint.program ~config oc program
+
+(* The compartment as a single unit *)
+
+(* Whether a function has static variables: its copies in two units are not
+   the same function *)
+let rec has_statics = function
+  | S_decl ds -> List.exists (function
+      | D_var {storage = Static; _} -> true
+      | D_func {body; _} -> has_statics body
+      | _ -> false) ds
+  | S_block ss -> List.exists has_statics ss
+  | S_if (_, a, b) -> has_statics a || Option.fold ~none:false ~some:has_statics b
+  | S_while (_, s) | S_do (s, _) | S_switch (_, s) | S_case (_, s)
+  | S_default s | S_label (_, s) | S_case_range (_, _, s) -> has_statics s
+  | S_for {init; body; _} -> has_statics init || has_statics body
+  | S_skip | S_expr _ | S_goto _ | S_break | S_continue | S_return _
+  | S_goto_computed _ | S_asm _ -> false
+
+(* The names of the variables declared extern in the functions of a
+   program: they cannot be made static *)
+let block_externs p =
+  let names = Hashtbl.create 7 in
+  let rec stmt = function
+    | S_decl ds -> List.iter (function
+        | D_var {var; storage = Extern; _} -> Hashtbl.replace names var.v_name ()
+        | D_func {body; _} -> stmt body
+        | _ -> ()) ds
+    | S_block ss -> List.iter stmt ss
+    | S_if (_, a, b) -> stmt a; Option.iter stmt b
+    | S_while (_, s) | S_do (s, _) | S_switch (_, s) | S_case (_, s)
+    | S_default s | S_label (_, s) | S_case_range (_, _, s) -> stmt s
+    | S_for {init; body; _} -> stmt init; stmt body
+    | S_skip | S_expr _ | S_goto _ | S_break | S_continue | S_return _
+    | S_goto_computed _ | S_asm _ -> () in
+  List.iter (function D_func {body; _} -> stmt body | _ -> ()) p;
+  names
+
+(* Print the units of the compartment as one:
+   - the variables and functions they define and that the outside does not
+     use ([keep] tells those it uses) made static;
+   - the static ones of the same name in several units renamed after their
+     unit, unless they are the same function (the variables always);
+   - the tags, typedefs and enum constants defined differently by several
+     units renamed after the first unit of each definition (the constants are
+     printed as their values, and the untagged types named after their
+     contents);
+   - where a unit declares a variable or function of another with another
+     type, its name is an alias of it, with that type;
+   - each declaration printed once.
+   Returns the number of the names still defined differently. *)
+let print_single ?transform ?prune ~keep names oc t =
+  let units = Array.of_list (List.filter_map (fun tu ->
+      if tu.compartment then
+        let p, rename = unit_program ?transform ?prune names t tu in
+        Some (tu, p, rename)
+      else None) t.tus) in
+  let n = Array.length units in
+  let printed rename v = Option.value (rename v) ~default:v.v_name in
+  (* the definitions of external linkage: their unit and type *)
+  let defined = Hashtbl.create 997 and externs = Hashtbl.create 97 in
+  Array.iteri (fun i (_, p, rename) ->
+      Hashtbl.iter (fun n () -> Hashtbl.replace externs n ()) (block_externs p);
+      List.iter (function
+          | D_func {var; storage; _} when storage <> Static ->
+            Hashtbl.replace defined (printed rename var) (i, var.v_ty)
+          | D_var {var; storage; init; ty; _}
+            when storage <> Static && (storage <> Extern || init <> None)
+                 && not (Ty.is_function var.v_ty) ->
+            Hashtbl.replace defined (printed rename var) (i, ty)
+          | _ -> ()) p) units;
+  let internal n = Hashtbl.mem defined n && not (keep n) && not (Hashtbl.mem externs n) in
+  (* the static names of each unit, and those of several units *)
+  let statics = Array.make n [] and count = Hashtbl.create 997 in
+  Array.iteri (fun i (_, p, rename) ->
+      let own = List.sort_uniq compare (List.filter_map (function
+          | D_func {var; storage = Static; _} | D_var {var; storage = Static; _} ->
+            Some (printed rename var)
+          | _ -> None) p) in
+      statics.(i) <- own;
+      List.iter (fun n -> Hashtbl.replace count n
+                    (1 + Option.value (Hashtbl.find_opt count n) ~default:0)) own) units;
+  let shared_name name = Option.value (Hashtbl.find_opt count name) ~default:0 > 1
+                         || Hashtbl.mem defined name in
+  (* (a static declaration of an array has the size of the definition) *)
+  let internalize rename = List.map (function
+      | D_func r when internal (printed rename r.var) -> D_func {r with storage = Static}
+      | D_var r when internal (printed rename r.var) ->
+        let ty = match r.ty.desc, (snd (Hashtbl.find defined (printed rename r.var))).desc with
+          | Array (t, None), Array (_, Some n) -> { r.ty with desc = Array (t, Some n) }
+          | _ -> r.ty in
+        D_var {r with storage = Static; ty}
+      | d -> d) in
+  (* the new names, by unit: of variables and functions (by their names as
+     the unit prints them), tags, typedefs and enum constants *)
+  let vars = Array.init n (fun _ -> Hashtbl.create 7)
+  and tags = Array.init n (fun _ -> Hashtbl.create 7)
+  and typedefs = Array.init n (fun _ -> Hashtbl.create 7)
+  and consts = Array.init n (fun _ -> Hashtbl.create 7) in
+  (* the static variables of several units, and the functions with static
+     variables, are renamed: their copies are not the same *)
+  Array.iteri (fun i (tu, p, rename) ->
+      List.iter (function
+          | D_var {var; storage = Static; _} when shared_name (printed rename var) ->
+            let name = printed rename var in
+            Hashtbl.replace vars.(i) name (name ^ "__" ^ tu.name)
+          | D_func {var; storage = Static; body; _}
+            when has_statics body && shared_name (printed rename var) ->
+            let name = printed rename var in
+            Hashtbl.replace vars.(i) name (name ^ "__" ^ tu.name)
+          | _ -> ()) p) units;
+  let units = Array.map (fun (tu, p, rename) -> tu, internalize rename p, rename) units in
+  (* aliases: the declarations of another type than the definition *)
+  let aliases = Array.init n (fun _ -> Hashtbl.create 7) in
+  let config i =
+    let (_, _, rename) = units.(i) in
+    { Typing.Cprint.default_config with
+      rename = (fun v ->
+          let name = printed rename v in
+          match Hashtbl.find_opt vars.(i) name with
+          | Some r when v.v_global -> Some r
+          | _ -> rename v);
+      enum_values = true; stable_anonymous = true;
+      rename_tag = Hashtbl.find_opt tags.(i);
+      rename_typedef = Hashtbl.find_opt typedefs.(i);
+      rename_enum_const = Hashtbl.find_opt consts.(i) } in
+  (* the declarations of a unit, as printed, and what [f] tells of each
+     (while the naming state of the unit is current) *)
+  let texts ?(f = fun _ _ -> []) i =
+    let (_, p, _) = units.(i) in
+    let p = List.map (function
+        | D_var ({var; spec; _} as r) when Hashtbl.mem aliases.(i) var.v_name ->
+          let target = Hashtbl.find aliases.(i) var.v_name in
+          D_var {r with storage = Static; init = None;
+                        spec = { spec with decl_attrs =
+                                             spec.decl_attrs @ [Printf.sprintf "alias(\"%s\")" target] }}
+        | d -> d) p in
+    Typing.Cprint.prepare ~config:(config i) p;
+    List.map (fun d ->
+        let text = String.concat "\n" (Typing.Cprint.decl_lines 0 d) in
+        d, text, f d text) p in
+  (* the names a declaration defines: the namespace, the name as printed and
+     the key of its table *)
+  let defined_names i d text =
+    let (_, _, rename) = units.(i) in
+    match d with
+    | D_typedef {name; _} ->
+      [`Typedef, Typing.Cprint.renamed (Hashtbl.find_opt typedefs.(i)) name, name]
+    | D_func {var; storage = Static; _} ->
+      let name = printed rename var in
+      if List.mem name statics.(i) then
+        [`Var, Typing.Cprint.renamed (Hashtbl.find_opt vars.(i)) name, name]
+      else []
+    | D_tag t when String.contains text '{' ->
+      let tag = match t.desc with
+        | Compound c -> Typing.Cprint.compound_tag c
+        | Enum e -> let s = Typing.Cprint.enum_name e in
+          String.sub s 5 (String.length s - 5)
+        | _ -> "" in
+      let original = Option.value ~default:tag
+          (Hashtbl.fold (fun o r acc -> if r = tag then Some o else acc) tags.(i) None) in
+      let cs = match t.desc with
+        | Enum {e_consts = Some cs; _} ->
+          List.map (fun (c, _) ->
+              `Const, Typing.Cprint.renamed (Hashtbl.find_opt consts.(i)) c, c) cs
+        | _ -> [] in
+      (`Tag, tag, original) :: cs
+    | _ -> [] in
+  let rec resolve round =
+    let all = Array.init n (fun i -> texts ~f:(defined_names i) i) in
+    let defs = Hashtbl.create 997 in
+    Array.iteri (fun i items -> List.iter (fun (_, text, names) ->
+        List.iter (fun (kind, name, key) ->
+            Hashtbl.add defs (kind, name) (i, text, key)) names) items) all;
+    let conflicts = ref 0 in
+    Hashtbl.iter (fun ((kind, name) as k) _ ->
+        let ds = List.rev (Hashtbl.find_all defs k) in
+        let texts = List.sort_uniq compare (List.map (fun (_, t, _) -> t) ds) in
+        (* (a static function of the same name as an external definition) *)
+        let external_too = kind = `Var && Hashtbl.mem defined name in
+        if List.length texts > 1 || external_too then begin
+          let first = match ds with (_, t, _) :: _ when not external_too -> t | _ -> "" in
+          let groups = Hashtbl.create 7 in
+          List.iter (fun (i, text, key) ->
+              if text <> first then begin
+                let r = match Hashtbl.find_opt groups text with
+                  | Some r -> r
+                  | None -> Hashtbl.add groups text i; i in
+                let (tu, _, _) = units.(r) in
+                let table = match kind with
+                  | `Tag -> tags.(i) | `Typedef -> typedefs.(i)
+                  | `Const -> consts.(i) | `Var -> vars.(i) in
+                (* (again, if a unit of the group came to define it
+                   differently) *)
+                incr conflicts;
+                Hashtbl.replace table key (name ^ "__" ^ tu.name)
+              end) ds
+        end) defs;
+    if !conflicts > 0 && round < 50 then resolve (round + 1) else begin
+      if !conflicts > 0 then Hashtbl.iter (fun (_, name) _ ->
+          let ds = Hashtbl.find_all defs (`Tag, name) in
+          if List.length (List.sort_uniq compare (List.map (fun (_, t, _) -> t) ds)) > 1 then
+            Printf.eprintf "boundary -single: %s still defined differently\n" name) defs;
+      !conflicts end
+  in
+  let conflicts = resolve 0 in
+  (* the types of the variables and functions of external linkage, as each
+     unit declares them, against their definitions *)
+  let signature d =
+    let unnamed ty = match ty.desc with
+      | Func f -> { ty with desc = Func { f with params = List.map (fun p ->
+          { p with pname = None }) f.params } }
+      | _ -> ty in
+    match d with
+    | D_var {var; ty; _} | D_func {var; ty; _} ->
+      Some (var.v_name, Typing.Cprint.ty_decl ~name:"" (unnamed ty))
+    | _ -> None in
+  let sigs = Array.init n (fun i -> texts ~f:(fun d _ ->
+      match signature d with Some s -> [s] | None -> []) i) in
+  Array.iteri (fun i items -> List.iter (fun (d, _, ss) -> List.iter (fun (v, s) ->
+      let (_, _, rename) = units.(i) in
+      let name = match d with
+        | D_var {var; _} | D_func {var; _} -> printed rename var | _ -> v in
+      match Hashtbl.find_opt defined name with
+      | Some (j, _) when j <> i ->
+        let reference = List.find_map (fun (d', _, ss') -> match d', ss' with
+            | D_func _, [(v', s')] when v' = v -> Some s'
+            | D_var {var; init; storage; _}, [(v', s')]
+              when v' = v && not (Ty.is_function var.v_ty)
+                   && (init <> None || storage <> Extern) -> Some s'
+            | _ -> None) sigs.(j) in
+        begin match reference, d with
+          | Some r, D_var _ when r <> s && not (List.mem name statics.(i)) ->
+            Hashtbl.replace aliases.(i) v name;
+            let (tu, _, _) = units.(i) in
+            Hashtbl.replace vars.(i) name (name ^ "__" ^ tu.name)
+          | _ -> ()
+        end
+      | _ -> ()) ss) items) sigs;
+  let seen = Hashtbl.create 997 and declared = Hashtbl.create 997 in
+  for i = 0 to n - 1 do
+    List.iter (fun (d, text, names) ->
+        (* a function defined by none of the units (a primitive, of the
+           runtime) is declared once, as the first unit declares it: the
+           others may see its types under other names *)
+        let other_prototype = match d, names with
+          | D_var {var; init = None; _}, [name] when Ty.is_function var.v_ty
+                                                && not (Hashtbl.mem defined name) ->
+            (match Hashtbl.find_opt declared name with
+             | Some t -> t <> text
+             | None -> Hashtbl.add declared name text; false)
+          | _ -> false in
+        if text <> "" && not other_prototype && not (Hashtbl.mem seen text) then begin
+          Hashtbl.add seen text ();
+          output_string oc text; output_char oc '\n'
+        end) (texts ~f:(fun d _ -> match d with
+          | D_var {var; _} ->
+            let (_, _, rename) = units.(i) in
+            [Option.value ((config i).rename var) ~default:(printed rename var)]
+          | _ -> []) i)
+  done;
+  if conflicts > 0 then
+    Printf.eprintf "boundary -single: %d names still defined differently\n" conflicts;
+  conflicts
 
 (* Headers *)
 

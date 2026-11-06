@@ -33,6 +33,8 @@ let io = ref false
 let tags = ref None
 let tag_check = ref false
 let prune = ref false
+let single = ref None
+let keep = ref []
 
 let opts = Arg.align ([
     "-outside", Arg.Set in_outside,
@@ -71,6 +73,10 @@ let opts = Arg.align ([
     "FILE Carry tags with the values of the compartment, as annotated in FILE (with -trail)";
     "-tag-check", Arg.Set tag_check,
     " With -tags, tag the values with hashes of themselves, checked at each read";
+    "-single", Arg.String (fun f -> single := Some f),
+    "FILE Write the compartment units as one, in FILE: what they define and the outside does not use (not in the interface, the registration of -trail, or -keep) made static";
+    "-keep", Arg.String (fun n -> keep := n :: !keep),
+    "NAME With -single, NAME is used outside: not made static";
     "-prune", Arg.Set prune,
     " Write in the compartment units only the declarations their definitions need (with -out-dir)";
   ] @ Cli.options)
@@ -210,4 +216,21 @@ let () =
                  if !trail <> None then output_string oc (Trail.Log.preamble ());
                  Boundary.print_unit ?transform ~prune:!prune names oc t tu))
         tus)
-    !out_dir
+    !out_dir;
+  Option.iter (fun f ->
+      (* the names that the outside uses: in the files written for it *)
+      let used = Hashtbl.create 997 in
+      List.iter (fun n -> Hashtbl.replace used n ()) !keep;
+      List.iter (Option.iter (fun h ->
+          List.iter (fun n -> Hashtbl.replace used n ())
+            (Typing.Prune.identifiers (In_channel.with_open_bin h In_channel.input_all))))
+        [!interface; !trail];
+      with_out f (fun oc ->
+          let transform = Option.map (fun _ ->
+              Trail.Log.transform ?annotations ~polls:!polls t) !trail in
+          if !trail <> None then output_string oc (Trail.Log.preamble ());
+          let conflicts = Boundary.print_single ?transform ~prune:!prune
+              ~keep:(Hashtbl.mem used) names oc t in
+          if conflicts > 0 then
+            Printf.eprintf "boundary -single: %d tags or typedefs defined differently\n" conflicts))
+    !single
