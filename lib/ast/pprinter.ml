@@ -181,6 +181,8 @@ let rec has_block = function
     has_block cond.t || has_block then_.t || has_block else_.t
   | Expression_cast (t, e) | Expression_va_arg (e, t) ->
     type_has_block t.t || has_block e.t
+  | Expression_types_compatible (t1, t2) -> type_has_block t1.t || type_has_block t2.t
+  | Expression_choose_expr (c, e1, e2) -> has_block c.t || has_block e1.t || has_block e2.t
   | Expression_initializer (t, inits) ->
     type_has_block t.t || List.exists initializer_has_block inits
   | Expression_sizeof_type t | Expression_alignof_type t
@@ -440,6 +442,12 @@ and primary_expression = function
   | Expression_va_arg (e, t) ->
     !^"__builtin_va_arg"
     ^^ paren_list Fun.id [assignment_expression e.t; type_name t.t]
+  | Expression_types_compatible (t1, t2) ->
+    !^"__builtin_types_compatible_p" ^^ paren_list Fun.id [type_name t1.t; type_name t2.t]
+  | Expression_choose_expr (c, e1, e2) ->
+    !^"__builtin_choose_expr"
+    ^^ paren_list Fun.id [assignment_expression c.t; assignment_expression e1.t;
+                          assignment_expression e2.t]
   | Expression_offsetof (t, member, ds) ->
     !^"__builtin_offsetof"
     ^^ paren_list Fun.id [type_name t.t;

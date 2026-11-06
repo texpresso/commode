@@ -91,7 +91,9 @@ type token = Parser.token =
   | CHAR
   | CASE
   | BUILTIN_VA_ARG
+  | BUILTIN_TYPES_COMPATIBLE_P
   | BUILTIN_OFFSETOF
+  | BUILTIN_CHOOSE_EXPR
   | BREAK
   | BOOL
   | BARBAR

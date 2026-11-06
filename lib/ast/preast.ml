@@ -83,6 +83,8 @@ and expression_ =
   | Expression_label_address of identifier
   | Expression_va_arg of expression * type_name
   | Expression_offsetof of type_name * identifier * designator list
+  | Expression_types_compatible of type_name * type_name
+  | Expression_choose_expr of expression * expression * expression
 
 and generic_association = generic_association_ node
 and generic_association_ =

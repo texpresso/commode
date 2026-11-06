@@ -1008,6 +1008,16 @@ let rec expr (e : P.expression) : Types.expr =
       error tn.p "'__builtin_va_arg' of incomplete type %s" (show_ty t);
     mk t (Va_arg ap)
   | Expression_offsetof (tn, m, ds) -> offsetof (type_name tn) m ds
+  (* GNU: folded, the types being known (top-level qualifiers ignored) *)
+  | Expression_types_compatible (t1, t2) ->
+    let t1 = type_name t1 and t2 = type_name t2 in
+    Expr.int_const Ty.int (if Ty.compatible_unqual t1 t2 then 1L else 0L)
+  (* GNU: the expression chosen by the constant, the other not elaborated
+     (it may name what does not exist, as the calls of MinGW's math.h for
+     the other types) *)
+  | Expression_choose_expr (c, e1, e2) ->
+    if const_int c.p "first argument of '__builtin_choose_expr'" (rvalue c) <> 0L
+    then expr e1 else expr e2
 
 and rvalue e = decay (expr e)
 

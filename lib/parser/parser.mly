@@ -157,6 +157,8 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 %token INT128 "__int128"
 %token BUILTIN_VA_ARG "__builtin_va_arg"
 %token BUILTIN_OFFSETOF "__builtin_offsetof"
+%token BUILTIN_TYPES_COMPATIBLE_P "__builtin_types_compatible_p"
+%token BUILTIN_CHOOSE_EXPR "__builtin_choose_expr"
 %token<string> COMMENT_SINGLE
 %token<string> COMMENT_MULTI
 %token<Ast.Defs.line_directive> LINE_DIRECTIVE
@@ -332,6 +334,11 @@ primary_expression:
     { Expression_va_arg ($3, $5) }
 | "__builtin_offsetof" "(" type_name "," general_identifier inode(offsetof_designator)* ")"
     { Expression_offsetof ($3, $5, $6) }
+| "__builtin_types_compatible_p" "(" type_name "," type_name ")"
+    { Expression_types_compatible ($3, $5) }
+| "__builtin_choose_expr" "(" assignment_expression "," assignment_expression ","
+    assignment_expression ")"
+    { Expression_choose_expr ($3, $5, $7) }
 
 offsetof_designator:
 | "[" expression "]"      { Design_index $2 }
@@ -1035,3 +1042,5 @@ keyword:
 | "__int128"         { "__int128" }
 | "__builtin_va_arg" { "__builtin_va_arg" }
 | "__builtin_offsetof" { "__builtin_offsetof" }
+| "__builtin_types_compatible_p" { "__builtin_types_compatible_p" }
+| "__builtin_choose_expr" { "__builtin_choose_expr" }

@@ -250,7 +250,12 @@ rule initial = parse
   | "__volatile"                  { VOLATILE }
   | "__volatile__"                { VOLATILE }
   | "while"                       { WHILE }
-  | identifier as id              { NAME id }
+  (* (keywords looked up here: as patterns, the automaton would be too big
+     for ocamllex) *)
+  | identifier as id              { match id with
+                                    | "__builtin_types_compatible_p" -> BUILTIN_TYPES_COMPATIBLE_P
+                                    | "__builtin_choose_expr" -> BUILTIN_CHOOSE_EXPR
+                                    | _ -> NAME id }
   | eof                           { EOF }
   | _                             { error lexbuf "lexer error" }
 
