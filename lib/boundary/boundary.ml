@@ -373,9 +373,12 @@ let analyze ?(entries = []) ?(also = []) ?(runtime = fun _ -> false) (tus : tu l
       let _, _, _, _, _, uses_compartment = info name in
       if uses_compartment then helper name)
     (List.rev !helper_copies);
+  (* (a function that the outside defines too is its own copy, from the
+     inline functions of a shared header: those of winnt.h, gnu_inline) *)
   let exported = Hashtbl.create 97 in
   Hashtbl.iter (fun name x ->
-      if Hashtbl.mem nodes (Ext name) then Hashtbl.replace exported name x)
+      if Hashtbl.mem nodes (Ext name) && not (Hashtbl.mem outside_defs name) then
+        Hashtbl.replace exported name x)
     outside_uses;
   let entries = match entries with
     | _ :: _ ->
