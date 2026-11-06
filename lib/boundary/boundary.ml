@@ -67,6 +67,18 @@ let is_external v = v.v_global && v.v_storage <> Static
 
 let sym_of v = if is_external v then Ext v.v_name else Int v.v_id
 
+(* A GNU inline definition: extern inline (GNU89, as __GNUC__ 4.2 implies),
+   or gnu_inline; it defines no external function (the inline functions
+   of MinGW's headers, __CRT_INLINE and __forceinline) *)
+let gnu_inline_definition tu name =
+  List.exists (function
+      | D_func {var; storage; spec; _} when var.v_name = name ->
+        spec.inline && (storage = Extern
+                        || List.exists (fun a -> a = "gnu_inline" || a = "__gnu_inline__")
+                             (spec.attrs @ spec.decl_attrs))
+      | _ -> false)
+    tu.program
+
 let is_builtin name = String.starts_with ~prefix:"__builtin_" name
 
 type use = Call | Ref
@@ -391,7 +403,8 @@ let analyze ?(entries = []) ?(also = []) ?(runtime = fun _ -> false) (tus : tu l
       List.sort compare (List.of_seq (Hashtbl.to_seq_keys exported))
     | [] ->
       Hashtbl.fold (fun s n acc -> match s with
-          | Ext name when Ty.is_function n.n_var.v_ty -> name :: acc
+          | Ext name when Ty.is_function n.n_var.v_ty
+                          && not (gnu_inline_definition n.n_tu name) -> name :: acc
           | _ -> acc) nodes []
       |> List.sort compare
   in
