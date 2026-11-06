@@ -920,6 +920,11 @@ let defaults names ~header oc t =
     asm "@function" (fun s -> "jmp " ^ s ^ "@PLT");
     pr "#elif defined(__aarch64__) && defined(__ELF__)\n";
     asm "%function" (fun s -> "b " ^ s);
+    pr "#elif defined(__x86_64__) && defined(_WIN32)\n";
+    List.iter (fun (n, sym, _) ->
+        pr "__asm__(\".text\\n.globl %s\\n.def %s; .scl 2; .type 32; .endef\\n%s:\\n  jmp %s\");\n"
+          n n n sym)
+      thunks;
     if List.for_all (fun (_, _, w) -> w <> None) thunks then begin
       pr "#elif defined(__wasm32__)\n";
       List.iter (fun (_, _, w) -> pr "%s" (Option.get w)) thunks
