@@ -176,9 +176,9 @@ void *retcon_trail_store_elt(void *p, size_t n, void *cache, size_t elt);
 /* A call to a primitive that cannot be undone (annotation [deferred
    PRIM]), through a thunk taking its arguments: made now if no checkpoint
    is live, otherwise when none is anymore, unless a backtrack cancels it */
-typedef void (*retcon_trail_thunk)(unsigned long, unsigned long, unsigned long, unsigned long);
-void retcon_trail_defer(retcon_trail_thunk f, unsigned long a0, unsigned long a1,
-                        unsigned long a2, unsigned long a3);
+typedef void (*retcon_trail_thunk)(size_t, size_t, size_t, size_t);
+void retcon_trail_defer(retcon_trail_thunk f, size_t a0, size_t a1,
+                        size_t a2, size_t a3);
 /* The block of the arena containing [p] is volatile until freed: copied
    whole at each checkpoint instead of logging its stores, which the compartment
    may leave unlogged (annotation [untracked]) */

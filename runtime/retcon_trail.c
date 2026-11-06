@@ -302,7 +302,8 @@ static size_t block(void *p)
    stamps, and its length is the class of the block */
 /* BITS: a word of the state bits of the blocks, by its index (the tables
    of the arena may move, see Memory) */
-enum kind { WORD, RANGE, ALLOC, FREE, GIVEN, DEFER, VOLATILE, UNVOLATILE, LINK, BITS };
+/* (WORD_: WORD is a type of windows.h) */
+enum kind { WORD_, RANGE, ALLOC, FREE, GIVEN, DEFER, VOLATILE, UNVOLATILE, LINK, BITS };
 
 /* An entry: its address, below 2^48, its kind and its length (below
    2^12, that of a RANGE is in the spill) packed in [head] */
@@ -596,7 +597,7 @@ static void push(enum kind kind, void *addr, uint32_t len)
   length++;
   e->head = (uint64_t)(uintptr_t)addr | (uint64_t)kind << 48 | (uint64_t)len << 52;
   e->old = 0;
-  if (kind == WORD) memcpy(&e->old, addr, len);
+  if (kind == WORD_) memcpy(&e->old, addr, len);
 }
 
 /* in records of SPILL_REC bytes at most */
@@ -614,7 +615,7 @@ static void push_range(void *addr, size_t len)
 }
 
 /* The deferred calls, by index in DEFER entries */
-static struct deferred { retcon_trail_thunk f; unsigned long a[4]; } *deferreds;
+static struct deferred { retcon_trail_thunk f; size_t a[4]; } *deferreds;
 static size_t deferred_count, deferred_cap;
 
 /* The stamps, of [width] bytes: the epochs, 4, or the generations */
@@ -728,7 +729,7 @@ static inline __attribute__((always_inline)) void log_stamped(uintptr_t a, size_
     uintptr_t from = w << 3 > start ? w << 3 : start;
     uintptr_t to = r << 3 < end ? r << 3 : end;
     ST_LOGGED(from, to);
-    if (r - w == 1) push(WORD, (void *)from, (uint32_t)(to - from));
+    if (r - w == 1) push(WORD_, (void *)from, (uint32_t)(to - from));
     else push_range((void *)from, to - from);
     logged += r - w;
     w = r;
@@ -1887,7 +1888,7 @@ void retcon_trail_backtrack(retcon_checkpoint_t c)
     void *addr = E_ADDR(e);
     switch (E_KIND(e)) {
       /* the stamps of the arena of the generations undone are cleared */
-      case WORD:
+      case WORD_:
         memcpy(addr, &e->old, E_LEN(e));
         if (in_arena(addr)) fill_gens((uintptr_t)addr, E_LEN(e), 0);
         break;
@@ -2075,7 +2076,7 @@ static void compact(const unsigned char *dropped)
       enum kind kind = E_KIND(&e);
       int keep = 1;
       if (head) keep = kind == FREE || kind == DEFER;
-      else if (merging && (kind == WORD || kind == RANGE || kind == LINK)) {
+      else if (merging && (kind == WORD_ || kind == RANGE || kind == LINK)) {
         uintptr_t a = (uintptr_t)E_ADDR(&e);
         keep = !(in_arena((void *)a) && fresh_since(a, k)) && (!see(&e, 1, 0, 0) || kind == LINK);
       } else if (merging && kind == BITS)
@@ -2101,7 +2102,7 @@ static void compact(const unsigned char *dropped)
     if (merging && !head)
       for (size_t q = w0; q < w; q++) {
         enum kind kind = E_KIND(TE(q));
-        if (kind == WORD || kind == RANGE || kind == LINK || kind == BITS)
+        if (kind == WORD_ || kind == RANGE || kind == LINK || kind == BITS)
           see(TE(q), 0, next == depth ? gen : marks_gen[k], next == depth ? epoch : 0);
       }
     k = next;
@@ -2285,11 +2286,11 @@ static int address_span(uintptr_t *lo, uintptr_t *hi)
 #endif
   FILE *f = fopen("/proc/self/maps", "r");
   if (!f) return 0;
-  unsigned long start, end;
+  unsigned long long start, end;
   char line[512];
   int found = 0;
   while (fgets(line, sizeof line, f))
-    if (sscanf(line, "%lx-%lx", &start, &end) == 2 && end <= (1ul << 47)) {
+    if (sscanf(line, "%llx-%llx", &start, &end) == 2 && end <= (1ull << 47)) {
       if (!found || start < *lo) *lo = start;
       if (!found || end > *hi) *hi = end;
       found = 1;
@@ -2840,8 +2841,8 @@ void __libc_free(void *p) { free(p); }
 #endif
 #endif
 
-void retcon_trail_defer(retcon_trail_thunk f, unsigned long a0, unsigned long a1,
-                        unsigned long a2, unsigned long a3)
+void retcon_trail_defer(retcon_trail_thunk f, size_t a0, size_t a1,
+                        size_t a2, size_t a3)
 {
   if (depth == 0) {
     f(a0, a1, a2, a3);

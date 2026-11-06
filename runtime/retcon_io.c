@@ -11,6 +11,18 @@
 #include "retcon_trail.h"
 #include "retcon_io.h"
 
+/* The names of the system: the offsets of its files have 64 bits (off_t has
+   32 on Windows, as long) */
+#ifdef _WIN32
+# define system_fseek64 _fseeki64
+# define system_ftell64 _ftelli64
+# define flockfile _lock_file
+# define funlockfile _unlock_file
+#else
+# define system_fseek64 fseeko
+# define system_ftell64 ftello
+#endif
+
 static void fail(const char *msg, const char *arg)
 {
   fprintf(stderr, "retcon_io: %s%s\n", msg, arg ? arg : "");
@@ -485,17 +497,18 @@ int retcon_io_fflush(FILE *f)
   return 0;
 }
 
-int retcon_io_fseeko(FILE *f, off_t offset, int whence)
+
+int retcon_io_fseeko64(FILE *f, int64_t offset, int whence)
 {
   struct handle *h = virtual(f);
-  if (!h) return fseeko(f, offset, whence);
+  if (!h) return system_fseek64(f, offset, whence);
   if (h == &terminal) {
     errno = ESPIPE;
     return -1;
   }
-  off_t base = whence == SEEK_SET ? 0 : whence == SEEK_CUR ? (off_t)h->pos : (off_t)h->node->size;
+  int64_t base = whence == SEEK_SET ? 0 : whence == SEEK_CUR ? (int64_t)h->pos : (int64_t)h->node->size;
   /* written files have no holes */
-  if (base + offset < 0 || (h->writable && base + offset > (off_t)h->node->size)) {
+  if (base + offset < 0 || (h->writable && base + offset > (int64_t)h->node->size)) {
     errno = EINVAL;
     return -1;
   }
@@ -504,16 +517,18 @@ int retcon_io_fseeko(FILE *f, off_t offset, int whence)
   return 0;
 }
 
-int retcon_io_fseek(FILE *f, long offset, int whence) { return retcon_io_fseeko(f, offset, whence); }
+int retcon_io_fseeko(FILE *f, off_t offset, int whence) { return retcon_io_fseeko64(f, offset, whence); }
+int retcon_io_fseek(FILE *f, long offset, int whence) { return retcon_io_fseeko64(f, offset, whence); }
 
-off_t retcon_io_ftello(FILE *f)
+int64_t retcon_io_ftello64(FILE *f)
 {
   struct handle *h = virtual(f);
-  if (!h) return ftello(f);
-  return h == &terminal ? (off_t)h->node->size : (off_t)h->pos;
+  if (!h) return system_ftell64(f);
+  return h == &terminal ? (int64_t)h->node->size : (int64_t)h->pos;
 }
 
-long retcon_io_ftell(FILE *f) { return retcon_io_ftello(f); }
+off_t retcon_io_ftello(FILE *f) { return retcon_io_ftello64(f); }
+long retcon_io_ftell(FILE *f) { return retcon_io_ftello64(f); }
 void retcon_io_rewind(FILE *f) { if (!virtual(f)) rewind(f); else retcon_io_fseeko(f, 0, SEEK_SET); }
 
 int retcon_io_feof(FILE *f)

@@ -95,10 +95,13 @@ let io_functions =
     "fopen"; "freopen"; "fclose"; "flockfile"; "funlockfile"; "setvbuf"; "fread"; "fwrite"; "fgetc"; "getc"; "ungetc"; "fgets";
     "fputc"; "putc"; "putchar"; "fputs"; "puts"; "vfprintf"; "fprintf";
     "vprintf"; "printf"; "fflush"; "fseek"; "fseeko"; "ftell"; "ftello";
+    "fseeko64"; "ftello64";
     "rewind"; "feof"; "ferror"; "clearerr"; "fileno"; "fstat"; "fstat64";
     "gettimeofday"; "time"; "clock_gettime";
   ] @ [
-    "fopen64", "fopen"; "freopen64", "freopen"; "fseeko64", "fseeko"; "ftello64", "ftello";
+    (* fseeko64 and ftello64 are not fseeko and ftello where off_t has 32
+       bits (Windows) *)
+    "fopen64", "fopen"; "freopen64", "freopen";
     "getc_unlocked", "getc"; "fgetc_unlocked", "fgetc"; "putc_unlocked", "putc";
     "fputc_unlocked", "fputc"; "putchar_unlocked", "putchar";
     "fread_unlocked", "fread"; "fwrite_unlocked", "fwrite"; "fputs_unlocked", "fputs";

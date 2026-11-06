@@ -24,6 +24,7 @@
 
 #include <stdio.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -83,8 +84,10 @@ int retcon_io_printf(const char *fmt, ...);
 int retcon_io_fflush(FILE *f);
 int retcon_io_fseek(FILE *f, long offset, int whence);
 int retcon_io_fseeko(FILE *f, off_t offset, int whence);
+int retcon_io_fseeko64(FILE *f, int64_t offset, int whence);
 long retcon_io_ftell(FILE *f);
 off_t retcon_io_ftello(FILE *f);
+int64_t retcon_io_ftello64(FILE *f);
 void retcon_io_rewind(FILE *f);
 int retcon_io_feof(FILE *f);
 int retcon_io_ferror(FILE *f);
