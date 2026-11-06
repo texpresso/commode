@@ -32,6 +32,7 @@ let resume = ref None
 let io = ref false
 let tags = ref None
 let tag_check = ref false
+let prune = ref false
 
 let opts = Arg.align ([
     "-outside", Arg.Set in_outside,
@@ -70,6 +71,8 @@ let opts = Arg.align ([
     "FILE Carry tags with the values of the compartment, as annotated in FILE (with -trail)";
     "-tag-check", Arg.Set tag_check,
     " With -tags, tag the values with hashes of themselves, checked at each read";
+    "-prune", Arg.Set prune,
+    " Write in the compartment units only the declarations their definitions need (with -out-dir)";
   ] @ Cli.options)
 
 let elaborate ?flags ?contents path =
@@ -205,6 +208,6 @@ let () =
                  let transform = Option.map (fun _ ->
                      Trail.Log.transform ?annotations ~polls:!polls t) !trail in
                  if !trail <> None then output_string oc (Trail.Log.preamble ());
-                 Boundary.print_unit ?transform names oc t tu))
+                 Boundary.print_unit ?transform ~prune:!prune names oc t tu))
         tus)
     !out_dir

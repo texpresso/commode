@@ -562,7 +562,7 @@ let setter names n =
 (* Print a compartment unit: function primitives renamed, data primitives
    through their accessors, without the unreachable definitions, and with
    the setters of the variables it defines *)
-let print_unit ?transform names oc t tu =
+let print_unit ?transform ?(prune = false) names oc t tu =
   let accessors = Hashtbl.create 7 in
   let data name = match Hashtbl.find_opt t.prims name with
     | Some p when not (is_function_prim p) ->
@@ -603,6 +603,7 @@ let print_unit ?transform names oc t tu =
   let rename v = match rename v with
     | Some n -> Some n
     | None -> renaming names t v in
+  let program = if prune then Typing.Prune.program program else program in
   let config = { Typing.Cprint.default_config with rename } in
   Typing.Cprint.program ~config oc program
 
