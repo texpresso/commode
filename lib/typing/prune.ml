@@ -1,5 +1,6 @@
 (* Removal of the dead declarations of a program: only what its roots need
-   is kept, the roots being the definitions of external linkage, the
+   is kept, the roots being the definitions of external linkage (not the
+   prototypes), the
    declarations the attributes keep (used, constructor...) and the asm of
    file scope. The rest (the declarations of the headers that the unit does
    not use, its unused static functions and variables) is dropped.
@@ -154,8 +155,10 @@ let program (p : program) : program =
     | D_func {storage; spec; _} ->
       (storage <> Static && not spec.inline)
       || List.exists keeping_attribute (spec.attrs @ spec.decl_attrs)
-    | D_var {storage; spec; _} ->
-      storage <> Static && storage <> Extern
+    | D_var {storage; spec; ty; _} ->
+      (* (a prototype is a declaration, even without extern, as those of
+         MinGW's headers) *)
+      storage <> Static && storage <> Extern && (match ty.desc with Func _ -> false | _ -> true)
       || List.exists keeping_attribute (spec.attrs @ spec.decl_attrs)
     | D_asm _ -> true
     | D_typedef _ | D_tag _ | D_tag_decl _ | D_static_assert -> false
