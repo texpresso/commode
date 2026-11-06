@@ -6,6 +6,7 @@ let quote_dirs = ref []
 let include_dirs = ref []
 let system_dirs = ref []
 let defines = ref []
+let file_prefix_map = ref []
 
 let set_target name =
   match Target.find name with
@@ -60,6 +61,11 @@ let options = [
   "CC Add the system include directories of the C compiler CC";
   "-D", Arg.String define, "NAME[=VALUE] Define a macro";
   "-U", Arg.String (fun d -> defines := (d, None) :: !defines), "NAME Undefine a macro";
+  "-file-prefix-map", Arg.String (fun m -> match String.index_opt m '=' with
+      | Some i -> file_prefix_map := !file_prefix_map
+                                     @ [String.sub m 0 i, String.sub m (i + 1) (String.length m - i - 1)]
+      | None -> raise (Arg.Bad "-file-prefix-map OLD=NEW")),
+  "OLD=NEW Replace the prefix OLD of the file names of __FILE__ by NEW";
   "-atomic-permissive-syntax", Arg.Clear C11parser.Options.atomic_strict_syntax,
   " An opening parenthesis after an _Atomic type qualifier is not a syntax error.";
 ]
@@ -101,7 +107,7 @@ and elaborate_file ?flags ?contents path =
   let options = { Pp.Expand.default_options with
                   quote_dirs = List.rev f.f_quote_dirs; include_dirs = List.rev f.f_include_dirs;
                   system_dirs = List.rev f.f_system_dirs; defines = List.rev f.f_defines;
-                  target = !target } in
+                  target = !target; file_prefix_map = !file_prefix_map } in
   let session = Pp.Expand.create options in
   if stdin_input then Pp.Expand.set_file session path (In_channel.input_all stdin);
   Option.iter (Pp.Expand.set_file session path) contents;

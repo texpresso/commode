@@ -141,12 +141,14 @@ type options = {
   target: Target.t;
   date: string;                   (* value of __DATE__, fixed for reproducibility *)
   time: string;
+  file_prefix_map: (string * string) list;  (* -file-prefix-map OLD=NEW, for __FILE__ *)
 }
 
 let default_options = {
   quote_dirs = []; include_dirs = []; system_dirs = []; defines = [];
   target = Target.default;
   date = "\"Jan  1 1970\""; time = "\"00:00:00\"";
+  file_prefix_map = [];
 }
 
 type stats = {
@@ -448,10 +450,19 @@ let presumed_line st (t : otoken) =
     end
   | None -> 0
 
+(* A file name for __FILE__, its first prefix of -file-prefix-map replaced (as
+   gcc's -fmacro-prefix-map): the code generated does not depend on where its
+   sources were *)
+let mapped_file st path =
+  match List.find_opt (fun (old, _) -> String.starts_with ~prefix:old path)
+          st.session.options.file_prefix_map with
+  | Some (old, nw) -> nw ^ String.sub path (String.length old) (String.length path - String.length old)
+  | None -> path
+
 let builtin_value st b name =
   match b with
-  | B_file -> String_lit, quote (snd st.line_state)
-  | B_base_file -> String_lit, quote st.base_file
+  | B_file -> String_lit, quote (mapped_file st (snd st.line_state))
+  | B_base_file -> String_lit, quote (mapped_file st st.base_file)
   | B_line -> Number, string_of_int (presumed_line st name)
   | B_counter -> Number, string_of_int (next_counter st)
   | B_include_level ->
