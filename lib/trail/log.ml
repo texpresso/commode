@@ -230,15 +230,22 @@ type resolved_size = R_bytes of int | R_arg of int | R_string
 
 type resolved = R_give | R_write of resolved_size | R_read
 
+(* A function the compartment does not call is not a primitive: the
+   annotations of a function of the system it does not use on a target (read
+   for _read with MinGW) are skipped, with a warning *)
+let unused_annotation what =
+  Printf.eprintf "warning: annotation %s: not a primitive of the compartment, skipped\n%!" what
+
 (* Check the annotations against the primitives: by primitive, the
    indices of the annotated parameters and what is done with them *)
 let resolve (t : Boundary.t) (a : annotations) =
   let by_prim = Hashtbl.create 17 in
   List.iter (fun (prim, param, action) ->
       let fail fmt = Printf.ksprintf failwith ("annotation of %s(%s): " ^^ fmt) prim param in
-      let f = match Hashtbl.find_opt t.prims prim with
-        | None -> fail "not a primitive"
-        | Some p -> match p.p_var.v_ty.desc with Func f -> f | _ -> fail "not a function" in
+      match Hashtbl.find_opt t.prims prim with
+      | None -> unused_annotation (Printf.sprintf "of %s(%s)" prim param)
+      | Some p ->
+      let f = match p.p_var.v_ty.desc with Func f -> f | _ -> fail "not a function" in
       let index name =
         let n = String.length name in
         if n > 1 && name.[0] = '@' then
@@ -322,7 +329,7 @@ let resolve_deferred (t : Boundary.t) (a : annotations) =
   List.iter (fun name ->
       let fail fmt = Printf.ksprintf failwith ("annotation deferred %s: " ^^ fmt) name in
       match Hashtbl.find_opt t.prims name with
-      | None -> fail "not a primitive"
+      | None -> unused_annotation ("deferred " ^ name)
       | Some p ->
         match p.p_var.v_ty.desc with
         | Func f when not f.variadic && List.length f.params <= 4
