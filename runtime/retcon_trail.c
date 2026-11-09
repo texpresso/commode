@@ -295,6 +295,8 @@ static size_t block(void *p)
 
 /* GIVEN: an allocation whose block left the compartment */
 /* DEFER: a call to a primitive, made when no checkpoint is live */
+/* UNDO: a call to a primitive, made if a backtrack undoes the creation of
+   an object of the outside (retcon_trail_undone) */
 /* RANGE: the old contents of several words, at offset [old] of the spill;
    VOLATILE, UNVOLATILE: a block becomes, or stops being, volatile */
 /* LINK: the link of a free block reused while its contents were dead,
@@ -303,7 +305,7 @@ static size_t block(void *p)
 /* BITS: a word of the state bits of the blocks, by its index (the tables
    of the arena may move, see Memory) */
 /* (WORD_: WORD is a type of windows.h) */
-enum kind { WORD_, RANGE, ALLOC, FREE, GIVEN, DEFER, VOLATILE, UNVOLATILE, LINK, BITS };
+enum kind { WORD_, RANGE, ALLOC, FREE, GIVEN, DEFER, VOLATILE, UNVOLATILE, LINK, BITS, UNDO };
 
 /* An entry: its address, below 2^48, its kind and its length (below
    2^12, that of a RANGE is in the spill) packed in [head] */
@@ -617,6 +619,10 @@ static void push_range(void *addr, size_t len)
 /* The deferred calls, by index in DEFER entries */
 static struct deferred { retcon_trail_thunk f; size_t a[4]; } *deferreds;
 static size_t deferred_count, deferred_cap;
+/* The destructions of the objects made since a checkpoint, by index in
+   UNDO entries */
+static struct deferred *undos;
+static size_t undo_count, undo_cap;
 
 /* The stamps, of [width] bytes: the epochs, 4, or the generations */
 static inline __attribute__((always_inline)) uint32_t stamp_get(const void *stamps, size_t k, size_t width)
@@ -1905,6 +1911,8 @@ void retcon_trail_backtrack(retcon_checkpoint_t c)
   if (gap_count > 8) fail("too many gaps");
   for (size_t k = 0; k < gap_count; k++) gap_range(&gaps[k], &gap_now[2 * k], &gap_now[2 * k + 1]);
   size_t mark = marks[c];
+  /* the objects made since the checkpoint, destroyed at the end */
+  size_t undone = undo_count;
   while (length > mark) {
     struct entry *e = TE(length - 1);
     length--;
@@ -1939,6 +1947,9 @@ void retcon_trail_backtrack(retcon_checkpoint_t c)
       case DEFER:
         /* cancelled */
         deferred_count = e->old;
+        break;
+      case UNDO:
+        undo_count = e->old;
         break;
       case ALLOC:
       case GIVEN:
@@ -1979,6 +1990,13 @@ void retcon_trail_backtrack(retcon_checkpoint_t c)
   retcon_trail_live_gen = gen;
   stamp_volatiles();
   stamp_gaps();
+  /* The objects made since are gone with the calls that made them: their
+     destructors, the newest first, run once the state is restored, as
+     they free (and may allocate) through the allocator of the arena */
+  while (undone > undo_count) {
+    struct deferred *d = &undos[--undone];
+    d->f(d->a[0], d->a[1], d->a[2], d->a[3]);
+  }
 }
 
 void retcon_trail_release(retcon_checkpoint_t c)
@@ -2001,6 +2019,8 @@ void retcon_trail_release(retcon_checkpoint_t c)
     }
   shrink(0, 0);
   deferred_count = 0;
+  /* (the objects made stay: no backtrack can undo them) */
+  undo_count = 0;
   /* no checkpoint to compare the serials of the slabs with */
   kcut_base = kcut_len;
 }
@@ -2098,6 +2118,7 @@ static void compact(const unsigned char *dropped)
       struct entry e = *TE(r);
       enum kind kind = E_KIND(&e);
       int keep = 1;
+      /* (before the first checkpoint, the objects made stay: no UNDO) */
       if (head) keep = kind == FREE || kind == DEFER;
       else if (merging && (kind == WORD_ || kind == RANGE || kind == LINK)) {
         uintptr_t a = (uintptr_t)E_ADDR(&e);
@@ -2623,7 +2644,7 @@ void retcon_trail_stats(FILE *out)
   size_t kinds[16] = { 0 };
   for (size_t k = 0; k < length; k++) kinds[E_KIND(TE(k))]++;
   static const char *names[] = { "WORD", "RANGE", "ALLOC", "FREE", "GIVEN", "DEFER",
-                                 "VOLATILE", "UNVOLATILE", "LINK", "BITS" };
+                                 "VOLATILE", "UNVOLATILE", "LINK", "BITS", "UNDO" };
   size_t elt_bytes = 0, elt8_bytes = 0;
   for (size_t k = 0; k < elt_cap; k++)
     if (elts[k].start && elts[k].elt) {
@@ -2652,7 +2673,7 @@ void retcon_trail_stats(FILE *out)
           trail ? resident(trail, length * sizeof *trail) / M : 0.0, spill_len / M,
           spill ? resident(spill, spill_len) / M : 0.0);
 #endif
-  for (int k = 0; k < 10; k++)
+  for (int k = 0; k <= UNDO; k++)
     if (kinds[k]) fprintf(out, "  %-10s %zu\n", names[k], kinds[k]);
   fprintf(out, "checkpoints: %zu, snapshots %.1f MB; volatile blocks: %zu, %.1f MB\n",
           depth, snapshot_bytes / M, vol_count, vol_bytes / M);
@@ -2878,6 +2899,20 @@ void retcon_trail_defer(retcon_trail_thunk f, size_t a0, size_t a1,
   deferreds[deferred_count] = (struct deferred){ f, { a0, a1, a2, a3 } };
   push(DEFER, NULL, 0);
   TE(length - 1)->old = deferred_count++;
+}
+
+void *retcon_trail_undone(void *p, retcon_trail_thunk f)
+{
+  /* made before any checkpoint: never undone */
+  if (!p || depth == 0) return p;
+  if (undo_count == undo_cap) {
+    undo_cap = undo_cap ? 2 * undo_cap : 64;
+    undos = xrealloc(undos, undo_cap * sizeof *undos);
+  }
+  undos[undo_count] = (struct deferred){ f, { (size_t)(uintptr_t)p, 0, 0, 0 } };
+  push(UNDO, NULL, 0);
+  TE(length - 1)->old = undo_count++;
+  return p;
 }
 
 void *retcon_trail_give(void *p)

@@ -47,6 +47,10 @@
      (they free or close objects of the outside): while a checkpoint is
      live, they are made when none is anymore, unless a backtrack cancels
      them; PRIM takes at most 4 integer or pointer arguments;
+   - [undone PRIM DESTRUCTOR]: PRIM makes an object of the outside, which
+     its pointer result is: if a backtrack undoes the call, the object is
+     destroyed by calling the primitive DESTRUCTOR with it (otherwise it
+     would leak, the compartment's references to it undone);
    - [array VAR...]: VAR is a pointer of the compartment state, to an array
      whose elements are stored into as [VAR[i]] (or members of it): such a
      store logs the whole element, once per checkpoint, and checks inline
@@ -180,6 +184,8 @@ type annotations = {
   gaps : (string * string * string) list;
   (* the primitives whose calls are deferred while a checkpoint is live *)
   deferred : string list;
+  (* the primitives making objects of the outside, with their destructors *)
+  undone : (string * string) list;
   (* the primitives called as others, by name *)
   aliases : (string * string) list;
   (* the tags of the structures whose stores are not logged *)
@@ -188,11 +194,12 @@ type annotations = {
 
 let no_annotations =
   { prims = []; arrays = []; snapshots = []; snapshot_up_to = 0; transients = []; stacks = []; gaps = [];
-    deferred = []; aliases = []; untracked = [] }
+    deferred = []; undone = []; aliases = []; untracked = [] }
 
 let parse_annotations path =
   let l = ref [] and arrays = ref [] and snapshots = ref [] and up_to = ref 0
-  and deferred = ref [] and transients = ref [] and stacks = ref [] and gaps = ref [] and aliases = ref []
+  and deferred = ref [] and undone = ref [] and transients = ref [] and stacks = ref [] and gaps = ref []
+  and aliases = ref []
   and untracked = ref [] in
   let add prim action params = List.iter (fun p -> l := (prim, p, action) :: !l) params in
   In_channel.with_open_text path In_channel.input_lines
@@ -215,6 +222,7 @@ let parse_annotations path =
         arrays := var :: !arrays
       | "transient" :: (_ :: _ as vars) -> transients := List.rev_append vars !transients
       | "deferred" :: (_ :: _ as prims) -> deferred := List.rev_append prims !deferred
+      | ["undone"; prim; destructor] -> undone := (prim, destructor) :: !undone
       | ["alias"; prim; f] -> aliases := (prim, f) :: !aliases
       | "untracked" :: (_ :: _ as tags) -> untracked := List.rev_append tags !untracked
       | ["writes"; prim; param; size] ->
@@ -226,7 +234,8 @@ let parse_annotations path =
       | _ -> failwith (Printf.sprintf "%s:%d: invalid annotation" path (i + 1)));
   { prims = List.rev !l; arrays = List.rev !arrays; snapshots = List.rev !snapshots;
     snapshot_up_to = !up_to; transients = List.rev !transients; stacks = List.rev !stacks;
-    gaps = List.rev !gaps; deferred = List.rev !deferred; aliases = List.rev !aliases;
+    gaps = List.rev !gaps; deferred = List.rev !deferred; undone = List.rev !undone;
+    aliases = List.rev !aliases;
     untracked = List.rev !untracked }
 
 type resolved_size = R_bytes of int | R_arg of int | R_string
@@ -343,6 +352,27 @@ let resolve_deferred (t : Boundary.t) (a : annotations) =
     a.deferred;
   deferred
 
+(* The primitives making objects of the outside, by name: their
+   destructors, primitives of one pointer parameter *)
+let resolve_undone (t : Boundary.t) (a : annotations) =
+  let undone = Hashtbl.create 7 in
+  List.iter (fun (name, destructor) ->
+      let fail fmt = Printf.ksprintf failwith ("annotation undone %s %s: " ^^ fmt) name destructor in
+      match Hashtbl.find_opt t.prims name, Hashtbl.find_opt t.prims destructor with
+      | None, _ -> unused_annotation ("undone " ^ name)
+      | Some _, None -> fail "%s is not a primitive" destructor
+      | Some p, Some d ->
+        (match p.p_var.v_ty.desc with
+         | Func f when Ty.is_pointer f.ret -> ()
+         | _ -> fail "%s does not return a pointer" name);
+        match d.p_var.v_ty.desc with
+        | Func f when not f.variadic && List.length f.params = 1
+                      && List.for_all (fun (pa : param) -> Ty.is_pointer pa.pty) f.params ->
+          Hashtbl.replace undone name (d.p_var, f)
+        | _ -> fail "%s does not take one pointer parameter" destructor)
+    a.undone;
+  undone
+
 (* The variables named by a directive of the annotations, by symbol *)
 let resolve_vars (t : Boundary.t) ~directive names =
   let find = state_var t ~directive in
@@ -384,6 +414,7 @@ let thunk_ty = lazy (Ty.mk (Func { ret = Ty.void; proto = true; variadic = false
                                        { pname = None; pty = Lazy.force ulong }) }))
 let defer_fn = lazy (runtime_fn "defer" Ty.void
                        (Ty.ptr (Lazy.force thunk_ty) :: List.init 4 (fun _ -> Lazy.force ulong)))
+let undone_fn = lazy (runtime_fn "undone" void_ptr [void_ptr; Ty.ptr (Lazy.force thunk_ty)])
 let region_snapshot_fn = lazy (runtime_fn "region_snapshot" Ty.void [void_ptr; Ty.size_t ()])
 let region_transient_fn = lazy (runtime_fn "region_transient" Ty.void [void_ptr; Ty.size_t ()])
 let stack_fn = lazy (runtime_fn "stack" Ty.void
@@ -538,7 +569,26 @@ let plane_element lv = match lv.e with
      | _ -> false)
   | _ -> false
 
-let instrument_expr ~annotated ~stamped ~arrays ~unlogged ~untracked ~deferred (t : Boundary.t) e =
+(* The thunks of the deferred primitives and of the destructors, by name: they call the
+   primitive with the arguments given as unsigned longs *)
+let thunk_var =
+  let vars = Hashtbl.create 17 in
+  fun name ->
+    match Hashtbl.find_opt vars name with
+    | Some v -> v
+    | None ->
+      let v = { (runtime_fn ("thunk__" ^ name) Ty.void []) with
+                v_ty = Lazy.force thunk_ty; v_storage = Static } in
+      Hashtbl.add vars name v;
+      v
+
+(* A pointer to the thunk of a primitive *)
+let thunk_ptr name =
+  let thunk = thunk_var name in
+  Expr.mk (Ty.ptr thunk.v_ty) (Decay (var_expr thunk))
+
+let instrument_expr ~annotated ~stamped ~arrays ~unlogged ~untracked ~deferred ~undone
+    ~used_thunks (t : Boundary.t) e =
   let unlogged_object lv = match global_root lv with
     | Some v -> unlogged v
     | None -> false in
@@ -578,7 +628,15 @@ let instrument_expr ~annotated ~stamped ~arrays ~unlogged ~untracked ~deferred (
               match written_pointee a.ty with
               | Some p when not (is_buffer p) && Ty.is_complete p -> logged a (size_of p)
               | _ -> a) args in
-        { e with e = Call (f, args) }
+        let call = { e with e = Call (f, args) } in
+        begin match Hashtbl.find_opt undone v.v_name with
+          | Some ((d : var), df) ->
+            (* the object, recorded with its destructor *)
+            Hashtbl.replace used_thunks d.v_name (d, df);
+            cast e.ty (Boundary.call_of (Lazy.force undone_fn)
+                         [cast void_ptr call; thunk_ptr d.v_name] void_ptr)
+          | None -> call
+        end
       | _ -> e
     end
   | _ -> e
@@ -641,19 +699,6 @@ let rec map_stmt ~polling ~defer statics s =
   | S_skip | S_goto _ | S_break | S_continue | S_return _
   | S_goto_computed _ | S_asm _ -> s
 
-(* The thunks of the deferred primitives, by name: they call the
-   primitive with the arguments given as unsigned longs *)
-let thunk_var =
-  let vars = Hashtbl.create 17 in
-  fun name ->
-    match Hashtbl.find_opt vars name with
-    | Some v -> v
-    | None ->
-      let v = { (runtime_fn ("thunk__" ^ name) Ty.void []) with
-                v_ty = Lazy.force thunk_ty; v_storage = Static } in
-      Hashtbl.add vars name v;
-      v
-
 let thunk_def (prim : var) (f : func_ty) =
   let thunk = thunk_var prim.v_name in
   let params = List.init 4 (fun i ->
@@ -674,8 +719,7 @@ let defer_call ~deferred used e =
     begin match (Boundary.strip f).e with
       | Var v when Boundary.is_external v && Hashtbl.mem deferred v.v_name ->
         Hashtbl.replace used v.v_name (Hashtbl.find deferred v.v_name);
-        let thunk = thunk_var v.v_name in
-        let fp = Expr.mk (Ty.ptr thunk.v_ty) (Decay (var_expr thunk)) in
+        let fp = thunk_ptr v.v_name in
         let args = List.map (cast (Lazy.force ulong)) args in
         let zero = Expr.mk (Lazy.force ulong) (Const_int 0L) in
         let args = args @ List.init (4 - List.length args) (fun _ -> zero) in
@@ -702,6 +746,7 @@ let transform ?(annotations = no_annotations) ~polls (t : Boundary.t)
     (tu : Boundary.tu) (p : program) =
   let annotated = resolve t annotations in
   let deferred = resolve_deferred t annotations in
+  let undone = resolve_undone t annotations in
   let used_thunks = Hashtbl.create 7 in
   let defer = defer_call ~deferred used_thunks in
   let renamed = Hashtbl.create 17 in
@@ -771,7 +816,8 @@ let transform ?(annotations = no_annotations) ~polls (t : Boundary.t)
     | None -> None
   in
   let p = Typing.Rewrite.program (instrument_expr ~annotated ~stamped ~arrays ~unlogged:unlogged_state
-                                               ~untracked:annotations.untracked ~deferred t) p in
+                                               ~untracked:annotations.untracked ~deferred ~undone
+                                               ~used_thunks t) p in
   (* the caches of the array variables defined in this unit, declared in
      the others *)
   let own_caches = Hashtbl.fold (fun _ v acc ->
@@ -847,7 +893,7 @@ let transform ?(annotations = no_annotations) ~polls (t : Boundary.t)
   let decls = List.map (fun f -> Boundary.extern_decl (Lazy.force f))
       [store_fn; region_fn; poll_fn; give_fn; store_string_fn; store_in_fn;
        region_stamped_fn; region_snapshot_fn; region_transient_fn; stack_fn; gap_fn; defer_fn;
-       stopping_var] in
+       undone_fn; stopping_var] in
   let rename v =
     match Hashtbl.find_opt renamed v.v_id with
     | Some n -> Some n

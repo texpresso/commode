@@ -55,6 +55,7 @@ directive  ::= "gives"    PRIM PARAM { PARAM }
              | "writes"   PRIM PARAM SIZE
              | "reads"    PRIM PARAM { PARAM }
              | "deferred" PRIM { PRIM }
+             | "undone"   PRIM PRIM
              | "alias"    PRIM FUNC
              | "array"    VAR { VAR }
              | "stack"    VAR TOP
@@ -131,6 +132,12 @@ much.
   are queued, made once no checkpoint is live any more, and dropped if a
   backtrack cancels them. They must be statement calls, with at most 4
   integer or pointer arguments.
+- **`undone PRIM DESTRUCTOR`**: PRIM makes an object of the outside and
+  returns a pointer to it. If a backtrack undoes the call, the
+  compartment's references to the object are undone with it, so the
+  runtime destroys it by calling DESTRUCTOR, a primitive of one pointer
+  parameter, with it. Without this, every backtrack past the call leaks
+  the object. Example: `undone createLayoutEngine deleteLayoutEngine`.
 - **`alias PRIM FUNC`**: the compartment's calls of PRIM become calls of FUNC,
   of the same type. Use it for the allocators of an outside library
   (`alias xmalloc malloc`), so that the blocks are the compartment's and are
@@ -266,8 +273,8 @@ What is not checked statically:
 
 | | TeXpresso's XeTeX | LuaTeX 1.27 |
 |---|---|---|
-| Trail directives | 27 (1 gives, 7 writes, 3 reads, 2 deferred, 1 transient, 1 stack, 1 gap, 1 snapshot-up-to, 10 array listing ~70 arrays) | 29 (19 alias for the kpathsea/zlib shims, 9 writes, 1 untracked) |
-| Of which needed for correctness | 13 (gives, writes, reads, deferred, transient) | 28 (alias, writes) |
+| Trail directives | 28 (1 gives, 7 writes, 3 reads, 2 deferred, 1 undone, 1 transient, 1 stack, 1 gap, 1 snapshot-up-to, 10 array listing ~70 arrays) | 29 (19 alias for the kpathsea/zlib shims, 9 writes, 1 untracked) |
+| Of which needed for correctness | 14 (gives, writes, reads, deferred, undone, transient) | 28 (alias, writes) |
 | Tag directives | 7 | 3 (tools/luatex/luatex.tags: ambient, tagged, the tokens of `fixmem`) |
 | Command line | `-poll main_control -poll get_next -resume main_control:big_switch -io` | `-resume main_control:big_switch -io` |
 | Source patches | input clock: ~960 lines of diff, the feature itself, not instrumentation | lua53.patch (580 lines of diff: volatile thread state, TValues copied without padding), luatexdir.patch (48: label, empty ffi, a zeroed array); luatex-input-clock.patch (the input clock, with `CLOCK=1`/`TAGS=1`) |

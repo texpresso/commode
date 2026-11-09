@@ -184,6 +184,10 @@ void *retcon_trail_store_elt(void *p, size_t n, void *cache, size_t elt);
 typedef void (*retcon_trail_thunk)(size_t, size_t, size_t, size_t);
 void retcon_trail_defer(retcon_trail_thunk f, size_t a0, size_t a1,
                         size_t a2, size_t a3);
+/* An object of the outside [p], made by a primitive (annotation [undone
+   PRIM DESTRUCTOR]): if a backtrack undoes its making, [f] destroys it,
+   called with [p]. Returns [p]. */
+void *retcon_trail_undone(void *p, retcon_trail_thunk f);
 /* The block of the arena containing [p] is volatile until freed: copied
    whole at each checkpoint instead of logging its stores, which the compartment
    may leave unlogged (annotation [untracked]) */
