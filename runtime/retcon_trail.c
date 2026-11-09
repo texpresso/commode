@@ -1509,7 +1509,14 @@ static void arena_commit(size_t n)
   if (cap > ARENA_SIZE) cap = ARENA_SIZE;
   if (cap < n) fail("the arena is full");
   char *end = arena + arena_cap + tables_bytes(arena_cap);
-  if (heap_sbrk(cap - arena_cap + tables_bytes(cap) - tables_bytes(arena_cap)) != end)
+  char *got = heap_sbrk(cap - arena_cap + tables_bytes(cap) - tables_bytes(arena_cap));
+  if (got == (void *)-1) {
+    /* near the end of the memory: what is needed only, in steps of 16 MB */
+    cap = (n + step - 1) / step * step;
+    if (cap > ARENA_SIZE) cap = ARENA_SIZE;
+    got = heap_sbrk(cap - arena_cap + tables_bytes(cap) - tables_bytes(arena_cap));
+  }
+  if (got != end)
     fail("out of memory, or the break moved");
   char *at[TABLES], *q = arena + cap;
   for (int t = 0; t < TABLES; t++) at[t] = q, q += table_bytes(t, cap);
