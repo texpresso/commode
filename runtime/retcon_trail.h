@@ -99,6 +99,11 @@ void retcon_trail_dump(FILE *out);
 void retcon_trail_stats(FILE *out);
 /* Statistics: entries in the trail, and words logged since the start */
 size_t retcon_trail_length(void);
+/* The memory in use: the arena (the blocks of the compartment, with the
+   history kept for backtracks; with RETCON_TRAIL_HEAP, those of the
+   outside, the trail among them), and the trail otherwise. Releasing the
+   checkpoints gives back the history. */
+size_t retcon_trail_footprint(void);
 size_t retcon_trail_logged(void);
 
 /* For the transformed compartment */

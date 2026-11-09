@@ -2233,6 +2233,18 @@ static void renumber(void)
 
 size_t retcon_trail_depth(void) { return depth; }
 size_t retcon_trail_length(void) { return length; }
+
+size_t retcon_trail_footprint(void)
+{
+  /* the arena but its free runs of slabs */
+  size_t n = arena ? (size_t)(arena_top - arena) : 0;
+  for (size_t k = 0; k < pool_len; k++) n -= (size_t)pool[k].n << SLAB_BITS;
+#ifndef RETCON_TRAIL_HEAP
+  /* the trail and the spill, in mappings of their own */
+  n += length * sizeof(struct entry) + spill_len;
+#endif
+  return n;
+}
 size_t retcon_trail_logged(void) { return logged; }
 
 /* Interruption */
