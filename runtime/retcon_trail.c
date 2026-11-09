@@ -707,10 +707,15 @@ static void st_logged(uintptr_t from, uintptr_t to)
 #endif
 
 /* Log the words of [p, p + n) in the region [start, end), of words stamped
-   by [stamps] with [current] */
+   by [stamps] with [current]. The stamps of the arena are in its shadow,
+   [*table], which moves when the arena grows: an entry of the trail may
+   make it grow (its segments are cut from it), so the stamps are found
+   again after each */
 static inline __attribute__((always_inline)) void log_stamped(uintptr_t a, size_t n, uintptr_t start, uintptr_t end,
-                                                              void *stamps, size_t width, uint32_t current)
+                                                              void *stamps, size_t width, uint32_t current,
+                                                              void *const *table)
 {
+  size_t off = table ? (size_t)((char *)stamps - (char *)*table) : 0;
   if (a < start) {
     n = a + n > start ? a + n - start : 0;
     a = start;
@@ -731,6 +736,7 @@ static inline __attribute__((always_inline)) void log_stamped(uintptr_t a, size_
     ST_LOGGED(from, to);
     if (r - w == 1) push(WORD_, (void *)from, (uint32_t)(to - from));
     else push_range((void *)from, to - from);
+    if (table) stamps = (char *)*table + off;
     logged += r - w;
     w = r;
   }
@@ -739,13 +745,13 @@ static inline __attribute__((always_inline)) void log_stamped(uintptr_t a, size_
 /* in a region outside the arena, stamped with the epoch */
 static void log_words(uintptr_t a, size_t n, uintptr_t start, uintptr_t end, uint32_t *stamps)
 {
-  log_stamped(a, n, start, end, stamps, 4, epoch);
+  log_stamped(a, n, start, end, stamps, 4, epoch, NULL);
 }
 
 /* in a block of the arena, stamped with the generation */
 static void log_arena(uintptr_t a, size_t n, uintptr_t start, uintptr_t end, retcon_trail_gen_t *stamps)
 {
-  log_stamped(a, n, start, end, stamps, sizeof *stamps, gen);
+  log_stamped(a, n, start, end, stamps, sizeof *stamps, gen, (void *const *)&retcon_trail_shadow);
 }
 
 /* Stamp the words of [p, p + n) in a block of the arena, new since the
@@ -815,13 +821,14 @@ static unsigned get_bits(uintptr_t b)
 static void set_bits(uintptr_t b, unsigned v, int is_fresh)
 {
   size_t g = (b - (uintptr_t)arena) >> GRANULE_BITS;
-  uint64_t *w = &bits[g >> 5];
   if (depth > 0 && !is_fresh && bit_stamps[g >> 5] != epoch) {
     bit_stamps[g >> 5] = epoch;
     push(BITS, (void *)(uintptr_t)(g >> 5), 0);
-    TE(length - 1)->old = *w;
+    /* (after the entry, which may grow the arena and move its tables) */
+    TE(length - 1)->old = bits[g >> 5];
     logged++;
   }
+  uint64_t *w = &bits[g >> 5];
   *w = (*w & ~((uint64_t)3 << (2 * (g & 31)))) | (uint64_t)v << (2 * (g & 31));
 }
 
