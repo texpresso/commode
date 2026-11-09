@@ -1504,12 +1504,12 @@ static void arena_map(void)
   }
 }
 
-/* The arena and its tables usable for its first [n] bytes: grown by a
-   quarter (in steps of 16 MB), the tables moved up, from the last */
+/* The arena and its tables usable for its first [n] bytes: grown by an
+   eighth (in steps of 16 MB), the tables moved up, from the last */
 static void arena_commit(size_t n)
 {
   if (n <= arena_cap) return;
-  size_t step = (size_t)16 << 20, cap = arena_cap + arena_cap / 4;
+  size_t step = (size_t)16 << 20, cap = arena_cap + arena_cap / 8;
   if (cap < n) cap = n;
   cap = (cap + step - 1) / step * step;
   if (cap > ARENA_SIZE) cap = ARENA_SIZE;
