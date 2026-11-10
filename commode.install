@@ -1,0 +1,23 @@
+lib: [
+  "_build/install/default/lib/commode/META"
+  "_build/install/default/lib/commode/dune-package"
+  "_build/install/default/lib/commode/opam"
+]
+bin: [
+  "_build/install/default/bin/boundary"
+  "_build/install/default/bin/commode"
+  "_build/install/default/bin/parser"
+  "_build/install/default/bin/preprocess"
+  "_build/install/default/bin/typer"
+]
+share: [
+  "_build/install/default/share/commode/runtime/retcon_io.c" {"runtime/retcon_io.c"}
+  "_build/install/default/share/commode/runtime/retcon_io.h" {"runtime/retcon_io.h"}
+  "_build/install/default/share/commode/runtime/retcon_tag.c" {"runtime/retcon_tag.c"}
+  "_build/install/default/share/commode/runtime/retcon_trail.c" {"runtime/retcon_trail.c"}
+  "_build/install/default/share/commode/runtime/retcon_trail.h" {"runtime/retcon_trail.h"}
+]
+doc: [
+  "_build/install/default/doc/commode/LICENSE"
+  "_build/install/default/doc/commode/README.md"
+]

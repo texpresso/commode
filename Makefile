@@ -32,7 +32,7 @@ all:
 	dune build
 
 # The binaries in PREFIX/bin, the runtime of retcon in
-# PREFIX/share/commode/runtime
+# PREFIX/share/commode/runtime (without opam: opam pin add . does it)
 PREFIX ?= /usr/local
 install:
 	dune build @install

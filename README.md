@@ -13,18 +13,18 @@ TeXpresso's engines, XeTeX and LuaTeX, are made backtrackable with it: they,
 their annotations and their checks are in
 [texpresso-engines](../texpresso-engines).
 
-## Building and installing
+## Installing
 
-commode is written in OCaml (5.x) and built with dune and Menhir:
+commode is written in OCaml (5.x) and installed with opam, from a checkout:
 
-    opam install dune menhir pprint grenier
+    opam pin add .
+
+which installs the binaries in the switch (`$(opam var bin)`) and the
+runtime of retcon in `$(opam var commode:share)/runtime`, where the engines
+find it. For its development:
+
     make                    # dune build
     make test               # dune runtest
-    make install PREFIX=... # the binaries in PREFIX/bin, the runtime in
-                            # PREFIX/share/commode/runtime
-
-Without `make install`, `_build/install/default` is such a prefix once
-built (`dune build @install`).
 
 ## What is installed
 
