@@ -20,7 +20,7 @@ context of the innermost one).
   (the call of `\usepackage`) should place it; not checked yet.
 - The nodes (`INPUT_CLOCK_NODES`, on by default): native words carry a
   tag per UTF-16 unit and their context, written before their glyphs as
-  operation 250 (`tools/xdv-strip-tags` removes them; the corpus compares
+  operation 250 (`texpresso-engines/tools/xdv-strip-tags` removes them; the corpus compares
   stripped outputs). Left:
   - TFM character nodes (one word: only the tag of the plane of `mem`,
     with the tags), rules, pictures, math glyphs (`GLYPH_NODE`);
@@ -52,11 +52,11 @@ context of the innermost one).
   GetCurrentThreadStackLimits). Left: the hash still reads
   /proc/self/maps for the span of the addresses (with a fallback);
   RLIMIT_AS limits make the reservation fail.
-- wasm32 (Emscripten, run by node): tools/wasm/build-libs (graphite2 and
-  HarfBuzz from LuaTeX's tree, Emscripten's ports), tools/wasm/build-texpresso
+- wasm32 (Emscripten, run by node): texpresso-engines/tools/wasm/build-libs (graphite2 and
+  HarfBuzz from LuaTeX's tree, Emscripten's ports), texpresso-engines/tools/wasm/build-texpresso
   (the stock engine: the same outputs as native on the corpus, 0.63 s
-  against 0.46 s on stress), then `WASM=DIR tools/check-texpresso-retcon`
-  or `WASM=DIR tools/corpus/check` (commode -target wasm32-emscripten).
+  against 0.46 s on stress), then `WASM=DIR texpresso-engines/xetex/build-retcon`
+  or `WASM=DIR texpresso-engines/xetex/corpus/check` (commode -target wasm32-emscripten).
   The runtime is the allocator of the program (RETCON_TRAIL_HEAP): the
   arena from the break of the memory, its tables moved up when it doubles,
   the outside in slabs of its own (malloc), the trail and the spill in
@@ -74,11 +74,11 @@ context of the innermost one).
     compartment writes are in memory (the traces of the clock check, of
     hundreds of MB, go to the disk directly);
   - a browser: the files (no NODERAWFS), the format, the environment.
-- LuaTeX on wasm32: tools/luatex/build-wasm-libs (kpathsea, pplib,
+- LuaTeX on wasm32: texpresso-engines/luatex/build-wasm-libs (kpathsea, pplib,
   zziplib, zlib, libpng and web2c's lib from the members of the native
   archives, against the build's headers with SIZEOF_LONG and SIZEOF_VOID_P
-  of 4), then `WASM=DIR tools/luatex/build-retcon` and `WASM=1
-  tools/luatex/check`. The format is made by the compartment (the 64-bit one
+  of 4), then `WASM=DIR texpresso-engines/luatex/build-retcon` and `WASM=1
+  texpresso-engines/luatex/check`. The format is made by the compartment (the 64-bit one
   cannot be loaded: its Lua bytecode and sizes); the shim of zlib writes
   it through a temporary file copied to the virtual handle at gzclose.
   The functions returning twice (setjmp...) are not wrapped by boundary:
@@ -95,11 +95,11 @@ context of the innermost one).
 
 ## Freeing token lists (XeTeX)
 
-On stress, plain TeX 0.410 s; with the free lists of tools/xetex-*-free.patch:
+On stress, plain TeX 0.410 s; with the free lists of texpresso-engines/xetex/patches/*-free.patch:
 chains (texstation's) 0.366 s, cursor 0.364 s, tails 0.366 s; with the
 trail and the tags 0.600 s against 0.748, 0.572, 0.568 (a store costs more
 than a read in the transformed compartment: the chains add two per
-allocation). The gap of mem (tools/texpresso-xetex.trail) logs 90% fewer
+allocation). The gap of mem (texpresso-engines/xetex/xetex.trail) logs 90% fewer
 words; with the cursor, 1.142 s against 1.230 s with a checkpoint live.
 Left: pick one into the default ENGINE_PATCH; what the live checkpoint
 still costs (the checks of the stamps?).

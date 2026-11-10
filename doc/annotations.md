@@ -245,8 +245,8 @@ What is not checked statically:
 
 ### Dynamically, with an instrumented build
 
-- **Random walks.** The driver (`tools/check-texpresso-retcon`,
-  `tools/luatex/walk.c`) runs the document in steps. After each step it
+- **Random walks.** The driver (`texpresso-engines/xetex/build-retcon`,
+  `texpresso-engines/luatex/walk.c`) runs the document in steps. After each step it
   records two hashes: one of the files, and one of the compartment's state,
   independent of addresses (pointers as allocation identity plus offset).
   It then backtracks to random checkpoints and replays, comparing the
@@ -262,7 +262,7 @@ What is not checked statically:
 - **`-tag-check`.** Values are tagged with a hash of themselves, checked
   at each read of a tagged place. A store the pass did not see leaves a
   stale tag, and is counted.
-- **The input clock check** (`tools/input-clock-check`). The tags of a
+- **The input clock check** (`texpresso-engines/xetex/input-clock-check`). The tags of a
   trace are mapped back to the source text, and must point at the
   characters that produced each token.
 - **Statistics** (`RETCON_STATS`), allocation traces
@@ -275,6 +275,6 @@ What is not checked statically:
 |---|---|---|
 | Trail directives | 28 (1 gives, 7 writes, 3 reads, 2 deferred, 1 undone, 1 transient, 1 stack, 1 gap, 1 snapshot-up-to, 10 array listing ~70 arrays) | 29 (19 alias for the kpathsea/zlib shims, 9 writes, 1 untracked) |
 | Of which needed for correctness | 14 (gives, writes, reads, deferred, undone, transient) | 28 (alias, writes) |
-| Tag directives | 7 | 3 (tools/luatex/luatex.tags: ambient, tagged, the tokens of `fixmem`) |
+| Tag directives | 7 | 3 (texpresso-engines/luatex/luatex.tags: ambient, tagged, the tokens of `fixmem`) |
 | Command line | `-poll main_control -poll get_next -resume main_control:big_switch -io` | `-resume main_control:big_switch -io` |
 | Source patches | input clock: ~960 lines of diff, the feature itself, not instrumentation | lua53.patch (580 lines of diff: volatile thread state, TValues copied without padding), luatexdir.patch (48: label, empty ffi, a zeroed array); luatex-input-clock.patch (the input clock, with `CLOCK=1`/`TAGS=1`) |

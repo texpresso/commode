@@ -1,5 +1,9 @@
 # Status (2026-11-04)
 
+The engines of TeXpresso, with their annotations, patches, builds and
+checks, are in the repository texpresso-engines (paths
+`texpresso-engines/...` below).
+
 The specification of the annotations is in `doc/annotations.md`, which
 starts with the vocabulary: commode's core delimits a *compartment*, and
 *retcon* is the tool that makes it backtrackable (formerly "the kernel"
@@ -20,7 +24,7 @@ wasm32. It is not shown to work on all major OSes:
 |---|---|
 | **TeXpresso's XeTeX** | Backtrackable, resumable, interruptible, with restorable I/O, tagged tokens, macro-call contexts and node tags. Clean on the 6-document corpus with random walks, native and wasm: byte-identical outputs, 0 hash mismatches. |
 | **Upstream XeTeX** (TeX Live's web2c `xetexdir`) | **Not attempted.** The LuaTeX work already covers the web2c and kpathsea parts, and the trail annotations mostly carry over (renamed arrays). Porting the input clock patch is the real work: it's written against Tectonic's C, not WEB change files. |
-| **LuaTeX 1.27** | Backtrackable, resumable, restorable I/O, native and wasm. Walks clean on hello, long and big100; the wasm DVIs are identical to native. Input clock and tags, native and wasm (doc/luatex-clock.md): 99% of big100's glyphs at their character, every place resolved to a text (the lines of `\read`, `\scantokens`, Lua and the terminal included), walks clean with tags, +7–10%; with the macro-call contexts, and the driver's queries, histories of meanings and catcodes, and errors of XeTeX's patch. Not in texpresso.app yet. **No polls**, so a step can't be interrupted partway, which a long Lua callback would need. kpathsea and zlib stay outside behind shims. A new release goes through `tools/luatex/import` (doc/luatex-import.md), with the clock and the tags: its DVIs are upstream's once their tags are stripped. |
+| **LuaTeX 1.27** | Backtrackable, resumable, restorable I/O, native and wasm. Walks clean on hello, long and big100; the wasm DVIs are identical to native. Input clock and tags, native and wasm (texpresso-engines/doc/luatex-clock.md): 99% of big100's glyphs at their character, every place resolved to a text (the lines of `\read`, `\scantokens`, Lua and the terminal included), walks clean with tags, +7–10%; with the macro-call contexts, and the driver's queries, histories of meanings and catcodes, and errors of XeTeX's patch. Not in texpresso.app yet. **No polls**, so a step can't be interrupted partway, which a long Lua callback would need. kpathsea and zlib stay outside behind shims. A new release goes through `texpresso-engines/luatex/import` (texpresso-engines/doc/luatex-import.md), with the clock and the tags: its DVIs are upstream's once their tags are stripped. |
 
 | Feature | XeTeX (TeXpresso) | LuaTeX |
 |---|---|---|
@@ -153,7 +157,7 @@ what exists now:
 
 | Work | Effort | Notes |
 |---|---|---|
-| Link the compartment into the driver; checkpoints replace fork; retcon_io served from the editor's buffers | **done** | TeXpresso's `feat/commode-tags` branch, `src/frontend/engine_retcon.c` (`make COMPARTMENT=DIR`, the library from `LIB=DIR tools/check-texpresso-retcon`). An edit backtracks to the last checkpoint before the offset changed. Stream mode and promised files still use the fork engine. |
+| Link the compartment into the driver; checkpoints replace fork; retcon_io served from the editor's buffers | **done** | TeXpresso's `feat/commode-tags` branch, `src/frontend/engine_retcon.c` (`make COMPARTMENT=DIR`, the library from `LIB=DIR texpresso-engines/xetex/build-retcon`). An edit backtracks to the last checkpoint before the offset changed. Stream mode and promised files still use the fork engine. |
 | A checkpoint budget, and interruption on keystrokes | ~1 week | Thinning and packing exist; the stop flag is set from the UI thread. |
 | Character-accurate positions in the viewer | **done** | `dvi_interp` reads op 250 and reports tagged glyphs; click → character and cursor → glyph replace SyncTeX for the compartment engine (the Emacs protocol carries the column). Ligatures are approximate. |
 | Tag coverage for rules and OpenType math | days | Native words and TFM characters (hyphenated words included) carry tags. |
