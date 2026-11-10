@@ -26,10 +26,17 @@
 # (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 # SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-.PHONY: all test check-targets clean
+.PHONY: all test check-targets install clean
 
 all:
 	dune build
+
+# The binaries in PREFIX/bin, the runtime of retcon in
+# PREFIX/share/commode/runtime
+PREFIX ?= /usr/local
+install:
+	dune build @install
+	dune install --prefix $(PREFIX)
 
 test:
 	dune runtest

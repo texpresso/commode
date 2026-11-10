@@ -1,0 +1,11 @@
+; The runtime of the retcon tool, compiled with the code it rewrites:
+; installed in share/commode/runtime, next to the binaries
+; (bin/../share/commode/runtime), where the users of commode find it
+(install
+ (section share)
+ (files
+  (retcon_io.c as runtime/retcon_io.c)
+  (retcon_io.h as runtime/retcon_io.h)
+  (retcon_tag.c as runtime/retcon_tag.c)
+  (retcon_trail.c as runtime/retcon_trail.c)
+  (retcon_trail.h as runtime/retcon_trail.h)))
