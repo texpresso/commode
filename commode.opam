@@ -6,6 +6,8 @@ description:
 maintainer: ["Frédéric Bour <frederic.bour@lakaban.net>"]
 authors: ["Frédéric Bour"]
 license: "BSD-3-Clause"
+homepage: "https://github.com/texpresso/commode"
+bug-reports: "https://github.com/texpresso/commode/issues"
 depends: [
   "dune" {>= "2.7"}
   "ocaml" {>= "5.0"}
@@ -30,3 +32,4 @@ build: [
     "@doc" {with-doc}
   ]
 ]
+dev-repo: "git+https://github.com/texpresso/commode.git"

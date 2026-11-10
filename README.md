@@ -11,7 +11,7 @@ with their place in the input.
 
 TeXpresso's engines, XeTeX and LuaTeX, are made backtrackable with it: they,
 their annotations and their checks are in
-[texpresso-engines](../texpresso-engines).
+[texpresso-engines](https://github.com/texpresso/texpresso-engines).
 
 ## Installing
 

@@ -3,6 +3,7 @@
 (cram enable)
 (generate_opam_files)
 (license BSD-3-Clause)
+(source (github texpresso/commode))
 (maintainers "Frédéric Bour <frederic.bour@lakaban.net>")
 (authors "Frédéric Bour")
 
