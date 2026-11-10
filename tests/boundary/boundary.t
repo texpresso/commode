@@ -210,6 +210,16 @@ thunk:
   __asm__(".pushsection .text\n.globl prim_log_message\n.type prim_log_message, %function\nprim_log_message:\n  b log_message\n.popsection");
   #elif defined(__x86_64__) && defined(_WIN32)
   __asm__(".text\n.globl prim_log_message\n.def prim_log_message; .scl 2; .type 32; .endef\nprim_log_message:\n  jmp log_message");
+  #elif defined(__wasm32__)
+  void prim_log_message(const char *a0, ...)
+  {
+    __builtin_va_list ap;
+    __builtin_va_start(ap, a0);
+    void (*fp)(const char *, __builtin_va_list) = (void (*)(const char *, __builtin_va_list))log_message;
+    __asm__("" : "+r"(fp));
+    fp(a0, ap);
+    __builtin_va_end(ap);
+  }
   #else
   #error "no thunks for the variadic primitives on this architecture"
   #endif

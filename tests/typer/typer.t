@@ -583,6 +583,8 @@ The target platform is configurable:
   arm-linux        32-bit ARM EABI (ILP32)
   riscv64-linux    RISC-V LP64D
   x86_64-windows   x86-64 Windows, MSVC ABI (LLP64)
+  x86_64-mingw     x86-64 Windows, MinGW-w64 (LLP64)
+  wasm32-emscripten WebAssembly, Emscripten (ILP32)
 
   $ for t in x86_64-linux i386-linux aarch64-linux arm-linux riscv64-linux x86_64-windows; do
   >   echo "== $t"; typer -target $t targets.c

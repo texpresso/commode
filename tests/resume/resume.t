@@ -105,28 +105,28 @@ through the caller that reaches an entry point.
   Resumable at loop:step, through job -> loop
   Copies for the other callers: loop__plain
   $ grep -n 'loop' out/compartment.c | grep -v retcon_trail_log
-  83:static unsigned int retcon_trail_stamps__loop__i[2];
-  84:static unsigned int retcon_trail_stamps__loop__n[2];
-  85:static unsigned int retcon_trail_stamps__loop__result[2];
-  86:static unsigned int retcon_trail_stamps__loop__sum[2];
-  92:static int loop__plain(int n);
-  93:static int loop__n;
-  94:static int loop__i;
-  95:static int loop__sum;
-  96:static int loop__result;
-  97:static int loop(int n)
-  113:        return loop__result;
-  116:      if (loop__i < loop__n)
-  123:    if (loop__n > 100)
-  124:      return loop__plain(loop__n - 100);
-  125:    return loop__sum;
-  128:static int loop__plain(int n)
-  140:    return loop__plain(n - 100);
-  145:  return loop__plain(n) + 1;
-  176:  retcon_trail_region_stamped((void *)&loop__i, 4UL, retcon_trail_stamps__loop__i);
-  177:  retcon_trail_region_stamped((void *)&loop__n, 4UL, retcon_trail_stamps__loop__n);
-  178:  retcon_trail_region_stamped((void *)&loop__result, 4UL, retcon_trail_stamps__loop__result);
-  179:  retcon_trail_region_stamped((void *)&loop__sum, 4UL, retcon_trail_stamps__loop__sum);
+  93:static unsigned int retcon_trail_stamps__loop__i[2];
+  94:static unsigned int retcon_trail_stamps__loop__n[2];
+  95:static unsigned int retcon_trail_stamps__loop__result[2];
+  96:static unsigned int retcon_trail_stamps__loop__sum[2];
+  102:static int loop__plain(int n);
+  103:static int loop__n;
+  104:static int loop__i;
+  105:static int loop__sum;
+  106:static int loop__result;
+  107:static int loop(int n)
+  123:        return loop__result;
+  126:      if (loop__i < loop__n)
+  133:    if (loop__n > 100)
+  134:      return loop__plain(loop__n - 100);
+  135:    return loop__sum;
+  138:static int loop__plain(int n)
+  150:    return loop__plain(n - 100);
+  155:  return loop__plain(n) + 1;
+  186:  retcon_trail_region_stamped((void *)&loop__i, 4UL, retcon_trail_stamps__loop__i);
+  187:  retcon_trail_region_stamped((void *)&loop__n, 4UL, retcon_trail_stamps__loop__n);
+  188:  retcon_trail_region_stamped((void *)&loop__result, 4UL, retcon_trail_stamps__loop__result);
+  189:  retcon_trail_region_stamped((void *)&loop__sum, 4UL, retcon_trail_stamps__loop__sum);
   $ for f in out/compartment.c entries.c prims.c ../$R/retcon_trail.c driver.c; do gcc -std=gnu11 -Wall -Werror -fno-stack-protector -I ../$R -I . -c $f -o $(basename $f .c).o || exit 1; done
   $ gcc compartment.o entries.o prims.o retcon_trail.o driver.o -o run && ./run
   job: 45, 5 suspensions

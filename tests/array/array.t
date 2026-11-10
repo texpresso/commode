@@ -18,15 +18,15 @@ are deferred while a checkpoint is live.
     (*(long *)retcon_trail_log_elt((void *)&pairs[i].a, 8UL, (void *)retcon_trail_array__pairs, 16UL))++;
   }
   $ grep -n 'ncells \*= 2\|last = i\|region_snapshot(\|region_transient(\|trail_stack(' out/compartment.c
-  74:extern void retcon_trail_region_snapshot(void *, unsigned long);
-  75:extern void retcon_trail_region_transient(void *, unsigned long);
-  76:extern void retcon_trail_stack(void *, void *, void *, unsigned long, unsigned long);
-  508:  last = i;
-  521:  ncells *= 2;
-  549:  retcon_trail_region_snapshot((void *)&ncells, 4UL);
-  550:  retcon_trail_region_snapshot((void *)&pool_ptr, 4UL);
-  551:  retcon_trail_region_transient((void *)&last, 4UL);
-  552:  retcon_trail_stack((void *)retcon_trail_array__pool, (void *)&pool, (void *)&pool_ptr, 4UL, 2UL);
+  82:extern void retcon_trail_region_snapshot(void *, unsigned long);
+  83:extern void retcon_trail_region_transient(void *, unsigned long);
+  84:extern void retcon_trail_stack(void *, void *, void *, unsigned long, unsigned long);
+  518:  last = i;
+  531:  ncells *= 2;
+  559:  retcon_trail_region_snapshot((void *)&ncells, 4UL);
+  560:  retcon_trail_region_snapshot((void *)&pool_ptr, 4UL);
+  561:  retcon_trail_region_transient((void *)&last, 4UL);
+  562:  retcon_trail_stack((void *)retcon_trail_array__pool, (void *)&pool, (void *)&pool_ptr, 4UL, 2UL);
   $ sed -n '/^void retcon_body_drop(/,/^}/p; /^static void retcon_trail_thunk__release(.*a0/,/^}/p' out/compartment.c
   void retcon_body_drop(int id)
   {
