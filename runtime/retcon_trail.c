@@ -2447,6 +2447,7 @@ size_t retcon_trail_footprint(void)
   return n;
 }
 size_t retcon_trail_logged(void) { return logged; }
+size_t retcon_trail_history(void) { return length * sizeof(struct entry) + spill_len; }
 
 /* Interruption */
 

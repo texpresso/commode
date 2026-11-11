@@ -105,6 +105,9 @@ size_t retcon_trail_length(void);
    checkpoints gives back the history. */
 size_t retcon_trail_footprint(void);
 size_t retcon_trail_logged(void);
+/* The history: the trail and the bytes it logged, what dropping
+   checkpoints can shrink (a driver weighs its snapshots with it) */
+size_t retcon_trail_history(void);
 
 /* For the transformed compartment */
 
