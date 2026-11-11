@@ -128,9 +128,8 @@ char *retcon_trail_stack_lo;
 size_t retcon_trail_stack_size;
 
 /* The owners of the slabs of the arena (see Allocation): free, the compartment,
-   or with RETCON_TRAIL_HEAP, the outside; or free for the compartment only
-   (in [kpool]) */
-enum { S_FREE, S_COMPARTMENT, S_OUTSIDE, S_KFREE };
+   or with RETCON_TRAIL_HEAP, the outside */
+enum { S_FREE, S_COMPARTMENT, S_OUTSIDE };
 static unsigned char *owners;
 #define SLAB_BITS 16
 #define SLAB ((size_t)1 << SLAB_BITS)
@@ -784,16 +783,7 @@ static uint32_t *word_stamps(struct region *r)
    first of a large block, their distance to it, are in [slabs]. Each class
    has a free list, linked through the first word of its blocks, and the
    uncut part of its last slab, [bump, end): saved at each checkpoint, with
-   the top of the arena.
-
-   A large block cut since the last checkpoint and freed holds nothing a
-   checkpoint needs: its slabs go to [kpool], from which the compartment
-   cuts first, whatever the size. The outside never takes them: a backtrack
-   to a checkpoint before their cut makes them free again, to cut again.
-   The pool is saved at each checkpoint and restored by the backtracks, so
-   that a replay cuts from it the same slabs; the runs cut from it are not
-   cut again from the queue (K in [kcuts]). With no checkpoint live, its
-   slabs go to [pool]. */
+   the top of the arena. */
 #define LARGE (SLAB / 4)
 #define CLASSES 256
 static uint32_t *slabs;
@@ -805,10 +795,6 @@ static uint32_t *slab_serials;
 struct run { uint32_t s, n; };
 static struct run *kcuts, *queue, *pool;
 static size_t kcut_len, kcut_base, kcut_cap, qh, ql, queue_cap, pool_len, pool_cap;
-/* (in [kcuts]: a run cut from [kpool]) */
-#define K ((uint32_t)1 << 31)
-struct runs { struct run *r; size_t len, cap; };
-static struct runs kpool, *marks_kpool;
 struct cls { char *head; size_t n; char *bump, *end; };
 static struct cls classes[CLASSES];
 static struct cls *marks_classes;
@@ -1572,54 +1558,16 @@ static void arena_commit(size_t n)
 
 /* The free runs of slabs, by address: [n] slabs from them, the first that
    fits, or 0 */
-static int runs_take(struct run *pool, size_t *len, size_t n, size_t *s)
+static int pool_take(size_t n, size_t *s)
 {
-  size_t pool_len = *len;
   for (size_t k = 0; k < pool_len; k++)
     if (pool[k].n >= n) {
       *s = pool[k].s;
       pool[k].s += (uint32_t)n, pool[k].n -= (uint32_t)n;
-      if (pool[k].n == 0) memmove(&pool[k], &pool[k + 1], (--*len - k) * sizeof *pool);
+      if (pool[k].n == 0) memmove(&pool[k], &pool[k + 1], (--pool_len - k) * sizeof *pool);
       return 1;
     }
   return 0;
-}
-
-static int pool_take(size_t n, size_t *s) { return runs_take(pool, &pool_len, n, s); }
-
-/* The run [r] in the runs [pool] (by address, with room for one more),
-   merged with its neighbours */
-static void runs_put(struct run *pool, size_t *len, struct run r)
-{
-  size_t pool_len = *len, k = 0;
-  while (k < pool_len && pool[k].s < r.s) k++;
-  if (k > 0 && pool[k - 1].s + pool[k - 1].n == r.s) {
-    pool[k - 1].n += r.n;
-    if (k < pool_len && r.s + r.n == pool[k].s) {
-      pool[k - 1].n += pool[k].n;
-      memmove(&pool[k], &pool[k + 1], (--*len - k) * sizeof *pool);
-    }
-    return;
-  }
-  if (k < pool_len && r.s + r.n == pool[k].s) {
-    pool[k].s = r.s, pool[k].n += r.n;
-    return;
-  }
-  memmove(&pool[k + 1], &pool[k], (pool_len - k) * sizeof *pool);
-  pool[k] = r;
-  ++*len;
-}
-
-/* The slabs of the large block cut since the last checkpoint [r], free for
-   the compartment (see Allocation) */
-static void kpool_put(struct run r)
-{
-  for (uint32_t j = 0; j < r.n; j++) owners[r.s + j] = S_KFREE;
-  if (kpool.len == kpool.cap) {
-    kpool.cap = kpool.cap ? 2 * kpool.cap : 64;
-    kpool.r = xrealloc(kpool.r, kpool.cap * sizeof *kpool.r);
-  }
-  runs_put(kpool.r, &kpool.len, r);
 }
 
 /* The run [r] free, merged with its neighbours */
@@ -1636,14 +1584,22 @@ static void pool_put(struct run r)
     pool = q, pool_cap = cap;
     free(old);
   }
-  runs_put(pool, &pool_len, r);
-}
-
-/* No checkpoint is live: the slabs of [kpool] free for all */
-static void kpool_flush(void)
-{
-  for (size_t k = 0; k < kpool.len; k++) pool_put(kpool.r[k]);
-  kpool.len = 0;
+  size_t k = 0;
+  while (k < pool_len && pool[k].s < r.s) k++;
+  if (k > 0 && pool[k - 1].s + pool[k - 1].n == r.s) {
+    pool[k - 1].n += r.n;
+    if (k < pool_len && r.s + r.n == pool[k].s) {
+      pool[k - 1].n += pool[k].n;
+      memmove(&pool[k], &pool[k + 1], (--pool_len - k) * sizeof *pool);
+    }
+    return;
+  }
+  if (k < pool_len && r.s + r.n == pool[k].s) {
+    pool[k].s = r.s, pool[k].n += r.n;
+    return;
+  }
+  memmove(&pool[k + 1], &pool[k], (pool_len++ - k) * sizeof *pool);
+  pool[k] = r;
 }
 
 /* The runs left to cut again, given up (the compartment took another path) */
@@ -1653,17 +1609,11 @@ static void flush_queue(void)
   qh = ql = 0;
 }
 
-/* [n] slabs for [owner]: for the compartment, the first run of [kpool]
-   that fits, or the next run to cut again if it is of this size; else the
-   first free run that fits, or the top */
+/* [n] slabs for [owner]: for the compartment, the next run to cut again if it
+   is of this size; else the first free run that fits, or the top */
 static size_t take_slabs(size_t n, int owner)
 {
   size_t s;
-  uint32_t from_kpool = 0;
-  if (owner == S_COMPARTMENT && runs_take(kpool.r, &kpool.len, n, &s)) {
-    from_kpool = K;
-    goto got;
-  }
   if (owner == S_COMPARTMENT && qh < ql) {
     if (queue[qh].n == n) {
       s = queue[qh++].s;
@@ -1686,53 +1636,27 @@ got:
       kcut_cap = kcut_cap ? 2 * kcut_cap : 256;
       kcuts = xrealloc(kcuts, kcut_cap * sizeof *kcuts);
     }
-    kcuts[kcut_len++ - kcut_base] = (struct run){ (uint32_t)s, (uint32_t)n | from_kpool };
+    kcuts[kcut_len++ - kcut_base] = (struct run){ (uint32_t)s, (uint32_t)n };
   }
   return s;
 }
 
 /* The runs the compartment cut since it had cut [m], undone: to be cut again
-   in the same order, before those left to; but those cut from [kpool],
-   whose slabs are in the runs to cut again or in the pool restored */
+   in the same order, before those left to */
 static void undo_cuts(size_t m)
 {
   if (kcut_len <= m) return;
-  size_t u = 0, left = ql - qh;
-  for (size_t k = m; k < kcut_len; k++) u += !(kcuts[k - kcut_base].n & K);
+  size_t u = kcut_len - m, left = ql - qh;
   if (u + left > queue_cap) {
     queue_cap = 2 * (u + left);
     queue = xrealloc(queue, queue_cap * sizeof *queue);
   }
   memmove(&queue[u], &queue[qh], left * sizeof *queue);
-  for (size_t k = m, i = 0; k < kcut_len; k++)
-    if (!(kcuts[k - kcut_base].n & K)) queue[i++] = kcuts[k - kcut_base];
+  memcpy(queue, &kcuts[m - kcut_base], u * sizeof *queue);
   qh = 0, ql = u + left;
   for (size_t k = 0; k < u; k++)
     for (uint32_t j = 0; j < queue[k].n; j++) owners[queue[k].s + j] = S_FREE;
   kcut_len = m;
-}
-
-/* [kpool] as at checkpoint [c] */
-static void kpool_restore(size_t c)
-{
-  const struct runs *m = &marks_kpool[c];
-  if (m->len > kpool.cap) {
-    kpool.cap = m->len;
-    kpool.r = xrealloc(kpool.r, kpool.cap * sizeof *kpool.r);
-  }
-  if (m->len) memcpy(kpool.r, m->r, m->len * sizeof *kpool.r);
-  kpool.len = m->len;
-  for (size_t k = 0; k < kpool.len; k++)
-    for (uint32_t j = 0; j < kpool.r[k].n; j++) owners[kpool.r[k].s + j] = S_KFREE;
-}
-
-/* The pools saved at the checkpoints from [c] released */
-static void kpool_forget(size_t c, size_t end)
-{
-  for (size_t k = c; k < end; k++) {
-    free(marks_kpool[k].r);
-    marks_kpool[k] = (struct runs){ 0 };
-  }
 }
 
 /* The size class of [n] bytes, and its size: multiples of 16 bytes up to
@@ -1865,15 +1789,6 @@ static void arena_free(void *p)
   }
   unsigned state = FREED;
   int is_fresh = depth == 0 || arena_fresh(b, c);
-  /* a large block cut since the last checkpoint: its slabs free for the
-     compartment (see Allocation) */
-  if (is_fresh && e - b > LARGE) {
-    size_t s = (b - (uintptr_t)arena) >> SLAB_BITS;
-    invalidate_arrays(b);
-    forget_elts(b);
-    kpool_put((struct run){ (uint32_t)s, (uint32_t)((e - b + SLAB - 1) >> SLAB_BITS) });
-    return;
-  }
   if (!is_fresh) {
     retcon_trail_gen_t *st = shadow_of(b);
     for (size_t w = 0; w < (e - b) >> 3; w++)
@@ -1964,8 +1879,6 @@ retcon_checkpoint_t retcon_trail_checkpoint(void)
     marks_countdown = xrealloc(marks_countdown, marks_cap * sizeof *marks_countdown);
     marks_serials = xrealloc(marks_serials, marks_cap * sizeof *marks_serials);
     marks_kcut = xrealloc(marks_kcut, marks_cap * sizeof *marks_kcut);
-    marks_kpool = xrealloc(marks_kpool, marks_cap * sizeof *marks_kpool);
-    memset(&marks_kpool[depth], 0, (marks_cap - depth) * sizeof *marks_kpool);
     marks_classes = xrealloc(marks_classes, marks_cap * CLASSES * sizeof *marks_classes);
     marks_snapshot = xrealloc(marks_snapshot, marks_cap * sizeof *marks_snapshot);
     marks_stacks = xrealloc(marks_stacks, marks_cap * stack_count * sizeof *marks_stacks + 1);
@@ -1976,12 +1889,6 @@ retcon_checkpoint_t retcon_trail_checkpoint(void)
   marks_serials[depth] = serials;
   arena_map();
   marks_kcut[depth] = kcut_len;
-  {
-    struct runs *m = &marks_kpool[depth];
-    m->r = xrealloc(m->r, (kpool.len ? kpool.len : 1) * sizeof *m->r);
-    if (kpool.len) memcpy(m->r, kpool.r, kpool.len * sizeof *m->r);
-    m->len = m->cap = kpool.len;
-  }
   marks_countdown[depth] = retcon_trail_countdown;
   marks_suspended[depth] = retcon_trail_suspended;
   marks_outside[depth] = outside_save();
@@ -2064,13 +1971,11 @@ void retcon_trail_backtrack(retcon_checkpoint_t c)
       arrays[k]->fresh = 0;
     }
   release_outside(c + 1);
-  kpool_forget(c + 1, depth);
   depth = c + 1;
   retcon_trail_suspended = marks_suspended[c];
   retcon_trail_countdown = marks_countdown[c];
   serials = marks_serials[c];
   undo_cuts(marks_kcut[c]);
-  kpool_restore(c);
   memcpy(classes, &marks_classes[c * CLASSES], sizeof classes);
   restore_snapshot(marks_snapshot[c]);
   if (outside_count) outside_restore(marks_outside[c]);
@@ -2098,10 +2003,8 @@ void retcon_trail_release(retcon_checkpoint_t c)
 {
   if (c >= depth) return;
   release_outside(c);
-  kpool_forget(c, depth);
   depth = c;
   if (depth > 0) return;
-  kpool_flush();
   outside_settled();
   retcon_trail_live_epoch = 0;
   retcon_trail_live_gen = 0;
@@ -2254,7 +2157,6 @@ static void compact(const unsigned char *dropped)
     if (dropped[j]) {
       free_snapshot(marks_snapshot[j]);
       outside_release(marks_outside[j]);
-      kpool_forget(j, j + 1);
       continue;
     }
 #define MOVE(m, n) memmove(&(m)[d * (n)], &(m)[j * (n)], (n) * sizeof *(m))
@@ -2264,8 +2166,6 @@ static void compact(const unsigned char *dropped)
       MOVE(marks_countdown, 1);
       MOVE(marks_serials, 1);
       MOVE(marks_kcut, 1);
-      MOVE(marks_kpool, 1);
-      marks_kpool[j] = (struct runs){ 0 };
       MOVE(marks_classes, CLASSES);
       MOVE(marks_snapshot, 1);
       MOVE(marks_outside, 1);
@@ -2339,7 +2239,6 @@ size_t retcon_trail_footprint(void)
   /* the arena but its free runs of slabs */
   size_t n = arena ? (size_t)(arena_top - arena) : 0;
   for (size_t k = 0; k < pool_len; k++) n -= (size_t)pool[k].n << SLAB_BITS;
-  for (size_t k = 0; k < kpool.len; k++) n -= (size_t)kpool.r[k].n << SLAB_BITS;
 #ifndef RETCON_TRAIL_HEAP
   /* the trail and the spill, in mappings of their own */
   n += length * sizeof(struct entry) + spill_len;
@@ -2792,14 +2691,14 @@ void retcon_trail_stats(FILE *out)
           depth, snapshot_bytes / M, vol_count, vol_bytes / M);
 #ifdef RETCON_TRAIL_HEAP
   {
-    size_t by[4] = { 0 }, top = used >> SLAB_BITS, pooled = 0, queued = 0;
+    size_t by[3] = { 0 }, top = used >> SLAB_BITS, pooled = 0, queued = 0;
     for (size_t sl = 0; sl < top; sl++) by[owners[sl]] += SLAB;
     for (size_t k = 0; k < pool_len; k++) pooled += (size_t)pool[k].n << SLAB_BITS;
     for (size_t k = qh; k < ql; k++) queued += (size_t)queue[k].n << SLAB_BITS;
     fprintf(out, "heap: arena of %.1f MB (tables %.1f MB), slabs: compartment %.1f MB, outside %.1f MB,"
-            " free %.1f MB (%.1f MB in %zu runs, %.1f MB to cut again), free for the compartment %.1f MB\n",
+            " free %.1f MB (%.1f MB in %zu runs, %.1f MB to cut again)\n",
             arena_cap / M, tables_bytes(arena_cap) / M, by[S_COMPARTMENT] / M, by[S_OUTSIDE] / M,
-            by[S_FREE] / M, pooled / M, pool_len, queued / M, by[S_KFREE] / M);
+            by[S_FREE] / M, pooled / M, pool_len, queued / M);
   }
 #endif
   fprintf(out, "hashed: %llu blocks, %.1f MB\n", (unsigned long long)hashed_blocks, hashed_bytes / M);
