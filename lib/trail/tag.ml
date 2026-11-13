@@ -28,7 +28,8 @@
    operation, of the result of a call; or else the ambient tag, a variable
    given by the annotations (the place in the input being read, for TeX).
    [retcon_tag_of(x)], a function of the compartment, is the tag of [x]
-   (outside of this pass, the ambient tag). A compound assignment or an
+   (outside of this pass, the ambient tag); [retcon_tag_with(x, t)] is
+   [x] with the tag [t] (outside of this pass, [x]). A compound assignment or an
    increment keeps the tag. A store into a part of an element overlapping
    a tagged field gives the field the ambient tag; a copy of a whole
    element copies the tags of its fields.
@@ -967,6 +968,20 @@ and call_ t ctx e f args =
           | _ -> None in
         cast e.ty (Option.value tag ~default:(int_const uint 0)), None
       | _ -> failwith "retcon_tag_at: one argument"
+    end
+  | Some v when v.v_name = "retcon_tag_with" ->
+    (* the value, then the tag, each evaluated once; in check mode, the
+       hash of the value (what the reads check) *)
+    begin match args with
+      | [a; b] ->
+        let a', _ = tr t ctx a in
+        let b', _ = tr t ctx b in
+        let r = local "retcon_tag_r" (unqual e.ty) in
+        let tv = temp ctx uint in
+        stmt_expr r.v_ty [decl r (Some a'); S_expr (assign (var_expr tv) (cast uint b'));
+                          S_expr (var_expr r)],
+        Some (if t.check then hash (var_expr r) else var_expr tv)
+      | _ -> failwith "retcon_tag_with: two arguments"
     end
   | Some v when v.v_name = "retcon_tag_of" ->
     begin match args with

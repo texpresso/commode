@@ -217,6 +217,8 @@ not enough:
   `luai_volatile`.
 - `retcon_tag_of(x)` is the tag of `x`, and `retcon_tag_at(lv)` is the
   tag of a place. Without `-tags`, define them as the ambient tag.
+- `retcon_tag_with(x, t)` is `x` with the tag `t`, for a store that
+  should not take the tag of its value. Without `-tags`, define it as `x`.
 - `retcon_trail_checkpoint`, `_backtrack`, `_release`, `_drop`, `_stop`,
   `_exited`, and `retcon_io_*` form the driver's interface
   (`runtime/retcon_trail.h`, `runtime/retcon_io.h`).
