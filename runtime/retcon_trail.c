@@ -308,7 +308,8 @@ static size_t block(void *p)
 /* UNDO: a call to a primitive, made if a backtrack undoes the creation of
    an object of the outside (retcon_trail_undone) */
 /* RANGE: the old contents of several words, at offset [old] of the spill;
-   VOLATILE, UNVOLATILE: a block becomes, or stops being, volatile */
+   VOLATILE, UNVOLATILE: a block becomes, or stops being, volatile (an
+   UNVOLATILE has the length of the block in [old]) */
 /* LINK: the link of a free block reused while its contents were dead,
    the rest of it stamped without logging: the backtrack also clears its
    stamps, and its length is the class of the block */
@@ -1306,11 +1307,8 @@ static void vol_flip(uintptr_t b)
   vol_bits[g >> 6] ^= (uint64_t)1 << (g & 63);
 }
 
-static void vol_add(uintptr_t b)
+static void vol_insert(uintptr_t start, uintptr_t end)
 {
-  uintptr_t start, end;
-  unsigned c;
-  if (!arena_block(b, &start, &end, &c)) fail("inconsistent volatile blocks");
   if (vol_count == vol_cap) {
     vol_cap = vol_cap ? 2 * vol_cap : 64;
     vols = xrealloc(vols, vol_cap * sizeof *vols);
@@ -1318,6 +1316,14 @@ static void vol_add(uintptr_t b)
   vols[vol_count++] = (struct vol){ start, end };
   vol_flip(start);
   vol_bytes += end - start;
+}
+
+static void vol_add(uintptr_t b)
+{
+  uintptr_t start, end;
+  unsigned c;
+  if (!arena_block(b, &start, &end, &c)) fail("inconsistent volatile blocks");
+  vol_insert(start, end);
 }
 
 static void vol_remove(uintptr_t b)
@@ -1946,7 +1952,12 @@ static void arena_free(void *p)
     fail("free of a block of the arena not allocated");
   if (is_vol(b)) {
     vol_remove(b);
-    if (depth > 0) push(UNVOLATILE, p, 0);
+    /* its length in [old]: undone, the block is volatile again before its
+       slabs are (a large one's may have been cut again since) */
+    if (depth > 0) {
+      push(UNVOLATILE, p, 0);
+      TE(length - 1)->old = e - b;
+    }
   }
   /* a large block, while no checkpoint is live: its slabs given back,
      for any size (no backtrack cuts them again) */
@@ -2147,7 +2158,7 @@ void retcon_trail_backtrack(retcon_checkpoint_t c)
         vol_remove((uintptr_t)addr);
         break;
       case UNVOLATILE:
-        vol_add((uintptr_t)addr);
+        vol_insert((uintptr_t)addr, (uintptr_t)addr + e->old);
         break;
     }
   }

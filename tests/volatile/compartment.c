@@ -67,3 +67,30 @@ long state(void)
   for (int i = 0; i < 4; i++) s = s * 3 + heap[i];
   return s;
 }
+
+/* small blocks of the heap, kept: they cut slabs again */
+void fill(int n)
+{
+  for (int i = 0; i < n; i++) {
+    long *p = malloc(64);
+    p[0] = i;
+    heap[3] += p[0] & 1;
+  }
+}
+
+/* the value at the top of the stack (0 if empty) */
+long top(void)
+{
+  return th->top ? th->stack[th->top - 1].v : 0;
+}
+
+int size(void)
+{
+  return th->size;
+}
+
+/* a store into the stack (not logged: the stack is volatile) */
+void poke(int i, long v)
+{
+  th->stack[i].v = v;
+}

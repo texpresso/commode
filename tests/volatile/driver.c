@@ -37,5 +37,22 @@ int main(void)
   run();
   printf("replayed: same %d\n", state() == s2);
   retcon_trail_release(c);
+
+  /* A large stack (beyond SLAB / 4) grown again after a checkpoint: its
+     old block freed, its slab cut again by small blocks; undone, the old
+     stack is volatile again, whole, before its slab is given back */
+  while (size() < 4096) push(1);
+  retcon_checkpoint_t c3 = retcon_trail_checkpoint();
+  long s3 = state();
+  while (size() < 8192) push(2);
+  fill(2000);
+  retcon_trail_backtrack(c3);
+  printf("large stack, backtracked: same %d\n", state() == s3);
+  /* its words past the first ones are still copied with the checkpoints */
+  retcon_checkpoint_t c4 = retcon_trail_checkpoint();
+  for (int i = 0; i < 100; i++) poke(2000 - i, 9);
+  retcon_trail_backtrack(c4);
+  printf("then backtracked again: same %d, top %ld\n", state() == s3, top());
+  retcon_trail_release(c3);
   return 0;
 }
