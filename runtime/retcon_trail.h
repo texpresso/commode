@@ -104,6 +104,11 @@ size_t retcon_trail_length(void);
    outside, the trail among them), and the trail otherwise. Releasing the
    checkpoints gives back the history. */
 size_t retcon_trail_footprint(void);
+/* Under memory pressure: [fn] called when, a checkpoint live, the footprint
+   passes [bytes] as the program allocates (0, NULL: never), outside the
+   operations of the trail; it may release the checkpoints (the history),
+   which makes what was freed since usable again */
+void retcon_trail_set_pressure(size_t bytes, void (*fn)(void));
 size_t retcon_trail_logged(void);
 /* The history: the trail and the bytes it logged, what dropping
    checkpoints can shrink (a driver weighs its snapshots with it) */

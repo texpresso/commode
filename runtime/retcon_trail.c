@@ -357,6 +357,8 @@ static char *spill;
 #define SPILL_REC SPILL_SIZE
 #endif
 static size_t *marks, depth, marks_cap;
+/* operations of the trail running (they call the outside) */
+static int in_op;
 /* whether the compartment was suspended, at each checkpoint */
 static int *marks_suspended;
 /* the serial of the next region, at each checkpoint */
@@ -2047,7 +2049,7 @@ static void release_outside(size_t c)
 static void pack(void);
 static void renumber(void);
 
-retcon_checkpoint_t retcon_trail_checkpoint(void)
+static retcon_checkpoint_t op_checkpoint(void)
 {
   if (running) fail("checkpoint during a compartment call");
   ST_CHECKPOINT();
@@ -2102,7 +2104,15 @@ retcon_checkpoint_t retcon_trail_checkpoint(void)
   return depth - 1;
 }
 
-void retcon_trail_backtrack(retcon_checkpoint_t c)
+retcon_checkpoint_t retcon_trail_checkpoint(void)
+{
+  in_op++;
+  retcon_checkpoint_t r = op_checkpoint();
+  in_op--;
+  return r;
+}
+
+static void op_backtrack(retcon_checkpoint_t c)
 {
   if (running) fail("backtrack during a compartment call");
   if (c >= depth) fail("backtrack to a released checkpoint");
@@ -2202,7 +2212,14 @@ void retcon_trail_backtrack(retcon_checkpoint_t c)
   }
 }
 
-void retcon_trail_release(retcon_checkpoint_t c)
+void retcon_trail_backtrack(retcon_checkpoint_t c)
+{
+  in_op++;
+  op_backtrack(c);
+  in_op--;
+}
+
+static void op_release(retcon_checkpoint_t c)
 {
   if (c >= depth) return;
   release_outside(c);
@@ -2229,6 +2246,13 @@ void retcon_trail_release(retcon_checkpoint_t c)
   undo_count = 0;
   /* no checkpoint to compare the serials of the slabs with */
   kcut_base = kcut_len;
+}
+
+void retcon_trail_release(retcon_checkpoint_t c)
+{
+  in_op++;
+  op_release(c);
+  in_op--;
 }
 
 /* Whether the word at [a] of the arena is in a block cut since checkpoint
@@ -2388,7 +2412,7 @@ static void compact(const unsigned char *dropped)
   depth = d;
 }
 
-void retcon_trail_drop(retcon_checkpoint_t c)
+static void op_drop(retcon_checkpoint_t c)
 {
   if (c >= depth) return;
   if (c + 1 == depth && c == 0) {
@@ -2400,6 +2424,13 @@ void retcon_trail_drop(retcon_checkpoint_t c)
   dropped[c] = 1;
   compact(dropped);
   free(dropped);
+}
+
+void retcon_trail_drop(retcon_checkpoint_t c)
+{
+  in_op++;
+  op_drop(c);
+  in_op--;
 }
 
 static void (*on_drop)(retcon_checkpoint_t);
@@ -2921,9 +2952,41 @@ void retcon_trail_stats(FILE *out)
 
 /* Allocation */
 
+/* Memory pressure (retcon_trail_set_pressure): checked as the program
+   allocates, when the arena grew past the limit since the last check, while
+   a checkpoint is live and no operation of the trail runs (they call the
+   outside, which allocates) */
+static size_t pressure_limit;
+static void (*pressure_fn)(void);
+static size_t pressure_seen;
+
+void retcon_trail_set_pressure(size_t bytes, void (*fn)(void))
+{
+  pressure_limit = bytes;
+  pressure_fn = fn;
+  pressure_seen = 0;
+}
+
+static void check_pressure(void)
+{
+  if (!pressure_fn || depth == 0 || in_op) return;
+  /* (at most the footprint, at little cost: its free runs not counted) */
+  size_t bound = (size_t)(arena_top - arena);
+#ifndef RETCON_TRAIL_HEAP
+  bound += length * sizeof(struct entry) + spill_len;
+#endif
+  if (bound <= pressure_limit || bound == pressure_seen) return;
+  pressure_seen = bound;
+  if (retcon_trail_footprint() <= pressure_limit) return;
+  in_op++;
+  pressure_fn();
+  in_op--;
+}
+
 void *retcon_trail_malloc(size_t n)
 {
   arena_map();
+  check_pressure();
   return arena_alloc(n);
 }
 
@@ -2931,6 +2994,7 @@ void *retcon_trail_calloc(size_t k, size_t n)
 {
   if (n && k > SIZE_MAX / n) return NULL;
   arena_map();
+  check_pressure();
   return arena_alloc(k * n);
 }
 
@@ -2954,6 +3018,7 @@ void retcon_trail_free(void *p)
 void *retcon_trail_realloc(void *p, size_t n)
 {
   if (!p) return retcon_trail_malloc(n);
+  check_pressure();
   uintptr_t b, e;
   unsigned c;
   size_t i = in_arena(p) ? SIZE_MAX : block(p), old;
