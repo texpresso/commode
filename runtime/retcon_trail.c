@@ -149,7 +149,7 @@ static unsigned char *owners;
 static int in_arena(const void *p)
 {
   return arena && (const char *)p >= arena && (const char *)p < arena_top &&
-         owners[((const char *)p - arena) >> SLAB_BITS] == S_COMPARTMENT;
+         owners[(size_t)((const char *)p - arena) >> SLAB_BITS] == S_COMPARTMENT;
 }
 
 /* In a slab of the compartment, or free: not of the outside (the stamps
@@ -158,7 +158,7 @@ static int in_arena(const void *p)
 static int in_arena_slabs(const void *p)
 {
   return arena && (const char *)p >= arena && (const char *)p < arena_top &&
-         owners[((const char *)p - arena) >> SLAB_BITS] != S_OUTSIDE;
+         owners[(size_t)((const char *)p - arena) >> SLAB_BITS] != S_OUTSIDE;
 }
 
 #define PAGE_BITS 12
@@ -3110,8 +3110,11 @@ static void *outside_alloc(size_t n)
 static size_t outside_slab(void *p)
 {
   size_t s = (size_t)((char *)p - arena) >> SLAB_BITS;
-  if (!arena || (char *)p < arena || (char *)p >= arena_top || owners[s] != S_OUTSIDE)
+  if (!arena || (char *)p < arena || (char *)p >= arena_top || owners[s] != S_OUTSIDE) {
+    fprintf(stderr, "retcon_trail: %p, arena %p-%p, owner %d\n", p, (void *)arena, (void *)arena_top,
+            arena && (char *)p >= arena && (char *)p < arena_top ? owners[s] : -1);
     fail("free of a block not allocated");
+  }
   return s;
 }
 
