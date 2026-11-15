@@ -115,7 +115,17 @@ static size_t cache[CACHE] = { SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX };
 #define RETCON_TRAIL_ARENA_BITS 38
 #endif
 #endif
-#define ARENA_SIZE ((size_t)1 << RETCON_TRAIL_ARENA_BITS)
+/* its limit: with 32-bit pointers, 4 GB but the first 256 MB, where the
+   data of the program and the start of the arena are (the addresses below
+   the arena still wrap around past the limit) */
+#ifndef RETCON_TRAIL_ARENA_LIMIT
+#if UINTPTR_MAX == 0xffffffffu
+#define RETCON_TRAIL_ARENA_LIMIT ((size_t)0xf0000000u)
+#else
+#define RETCON_TRAIL_ARENA_LIMIT ((size_t)1 << RETCON_TRAIL_ARENA_BITS)
+#endif
+#endif
+#define ARENA_SIZE RETCON_TRAIL_ARENA_LIMIT
 #define GRANULE_BITS 4
 static char *arena, *arena_top;
 /* The stamps of the words of the arena, at a fixed offset: the fast path
@@ -1554,6 +1564,8 @@ static void arena_map(void)
   arena_cap = (size_t)16 << 20;
   if (heap_sbrk(pad + arena_cap + tables_bytes(arena_cap)) == (void *)-1) fail("out of memory");
   arena = arena_top = retcon_trail_arena = b + pad;
+  /* (the addresses below it must wrap around past its limit) */
+  if ((uintptr_t)arena > (uintptr_t)0 - ARENA_SIZE) fail("the arena starts too high for its limit");
   char *q = arena + arena_cap;
   for (int t = 0; t < TABLES; t++) {
     *table_var(t) = q;
@@ -2489,6 +2501,17 @@ size_t retcon_trail_footprint(void)
   return n;
 }
 size_t retcon_trail_logged(void) { return logged; }
+
+void retcon_trail_memory(struct retcon_trail_memory *s)
+{
+  s->arena = arena ? (size_t)(arena_top - arena) : 0;
+  s->footprint = retcon_trail_footprint();
+  s->free_listed = 0;
+  for (unsigned c = 0; c < CLASSES; c++)
+    if (classes[c].n) s->free_listed += classes[c].n * class_size(c);
+  s->history = length * sizeof(struct entry) + spill_len;
+  s->depth = depth;
+}
 size_t retcon_trail_history(void) { return length * sizeof(struct entry) + spill_len; }
 
 /* Interruption */
@@ -2967,17 +2990,19 @@ void retcon_trail_set_pressure(size_t bytes, void (*fn)(void))
   pressure_seen = 0;
 }
 
-static void check_pressure(void)
+static void check_pressure(size_t n)
 {
   if (!pressure_fn || depth == 0 || in_op) return;
-  /* (at most the footprint, at little cost: its free runs not counted) */
-  size_t bound = (size_t)(arena_top - arena);
+  /* (at most the footprint, at little cost: its free runs not counted),
+     with the block asked for: a large one is released for before it grows
+     the memory */
+  size_t bound = (size_t)(arena_top - arena) + n;
 #ifndef RETCON_TRAIL_HEAP
   bound += length * sizeof(struct entry) + spill_len;
 #endif
   if (bound <= pressure_limit || bound == pressure_seen) return;
   pressure_seen = bound;
-  if (retcon_trail_footprint() <= pressure_limit) return;
+  if (retcon_trail_footprint() + n <= pressure_limit) return;
   in_op++;
   pressure_fn();
   in_op--;
@@ -2986,7 +3011,7 @@ static void check_pressure(void)
 void *retcon_trail_malloc(size_t n)
 {
   arena_map();
-  check_pressure();
+  check_pressure(n);
   return arena_alloc(n);
 }
 
@@ -2994,7 +3019,7 @@ void *retcon_trail_calloc(size_t k, size_t n)
 {
   if (n && k > SIZE_MAX / n) return NULL;
   arena_map();
-  check_pressure();
+  check_pressure(k * n);
   return arena_alloc(k * n);
 }
 
@@ -3018,7 +3043,7 @@ void retcon_trail_free(void *p)
 void *retcon_trail_realloc(void *p, size_t n)
 {
   if (!p) return retcon_trail_malloc(n);
-  check_pressure();
+  check_pressure(n);
   uintptr_t b, e;
   unsigned c;
   size_t i = in_arena(p) ? SIZE_MAX : block(p), old;

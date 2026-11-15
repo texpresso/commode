@@ -925,6 +925,13 @@ let preamble () =
     "#define RETCON_TRAIL_ARENA_BITS 38";
     "#endif";
     "#endif";
+    "#ifndef RETCON_TRAIL_ARENA_LIMIT";
+    "#if __SIZEOF_POINTER__ == 4";
+    "#define RETCON_TRAIL_ARENA_LIMIT ((__SIZE_TYPE__)0xf0000000u)";
+    "#else";
+    "#define RETCON_TRAIL_ARENA_LIMIT ((__SIZE_TYPE__)1 << RETCON_TRAIL_ARENA_BITS)";
+    "#endif";
+    "#endif";
     "#ifndef RETCON_TRAIL_GEN_BITS";
     "#define RETCON_TRAIL_GEN_BITS 8";
     "#endif";
@@ -947,7 +954,7 @@ let preamble () =
     "  if (e == 0) return p;";
     "  /* one or two words of the arena, stamped in its shadow */";
     Printf.sprintf "  %s d = (%s)p - (%s)retcon_trail_arena;" size size size;
-    Printf.sprintf "  if (d < (%s)1 << RETCON_TRAIL_ARENA_BITS) {" size;
+    "  if (d < RETCON_TRAIL_ARENA_LIMIT) {";
     Printf.sprintf "    %s w = d >> 3, v = (d + n - 1) >> 3;" size;
     "    if (v - w <= 1 && retcon_trail_shadow[w] == e && retcon_trail_shadow[v] == e)";
     "      return p;";
@@ -986,7 +993,7 @@ let preamble () =
     "  /* elements of one word in the arena: their stamps are those of the";
     "     words, in its shadow (not for the stacks, whose dead elements are";
     "     not logged) */";
-    Printf.sprintf "  if (elt == 8 && !a->stack && (%s)(c - retcon_trail_arena) < (%s)1 << RETCON_TRAIL_ARENA_BITS)" size size;
+    Printf.sprintf "  if (elt == 8 && !a->stack && (%s)(c - retcon_trail_arena) < RETCON_TRAIL_ARENA_LIMIT)" size;
     "    return retcon_trail_log(p, n);";
     "  if (retcon_trail_live_epoch == 0";
     "      || (c >= a->start && c + n <= a->end";

@@ -104,6 +104,13 @@ size_t retcon_trail_length(void);
    outside, the trail among them), and the trail otherwise. Releasing the
    checkpoints gives back the history. */
 size_t retcon_trail_footprint(void);
+
+/* What the memory holds: the arena up to its top, its footprint, the
+   blocks freed kept for their size class (counted in the footprint), the
+   history (the trail and the spill; with RETCON_TRAIL_HEAP, in the arena),
+   the checkpoints live */
+struct retcon_trail_memory { size_t arena, footprint, free_listed, history, depth; };
+void retcon_trail_memory(struct retcon_trail_memory *s);
 /* Under memory pressure: [fn] called when, a checkpoint live, the footprint
    passes [bytes] as the program allocates (0, NULL: never), outside the
    operations of the trail; it may release the checkpoints (the history),
