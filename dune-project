@@ -6,6 +6,7 @@
 (source (github texpresso/commode))
 (maintainers "Frédéric Bour <frederic.bour@lakaban.net>")
 (authors "Frédéric Bour")
+(name "commode")
 
 (package
  (name commode)
