@@ -43,7 +43,7 @@ out=
 for src in $sources; do
   base=$(basename "$src" .c)
   dst="$tmp/$base.commode.c"
-  eval "\"$commode\" $COMMODE_FLAGS -cc-system-dirs \"$cc\" $pp_args \"$src\" -o \"$dst\""
+  eval "\"$commode\" rewrite $COMMODE_FLAGS -cc-system-dirs \"$cc\" $pp_args \"$src\" -o \"$dst\""
   if [ -n "$COMMODE_KEEP" ]; then
     mkdir -p "$COMMODE_KEEP"; cp "$dst" "$COMMODE_KEEP/$base.c"
   fi

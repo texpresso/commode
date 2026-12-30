@@ -20,7 +20,7 @@ are resolved against the program, and an unknown name is an error.
 
 The annotations are given in three places:
 
-1. the command line of `boundary`: what the compartment is, and its control
+1. the command line of `commode boundary`: what the compartment is, and its control
    points (section 1);
 2. a file of trail annotations, `-annotations FILE` (section 2): what the
    primitives do with the memory of the compartment, and how to log its state;
@@ -79,7 +79,7 @@ PATH       ::= IDENT { "." IDENT }
 
 ## 1. The compartment and its control points (command line)
 
-`boundary [OPTIONS] UNITS... [-outside UNITS...]`
+`commode boundary [OPTIONS] UNITS... [-outside UNITS...]`
 
 | Option | Meaning |
 |---|---|

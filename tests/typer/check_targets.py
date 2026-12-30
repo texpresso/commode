@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-# Differential check of the typer's target models against clang.
+# Differential check of the elaborator's target models against clang.
 #
-# For each target, the typer folds a list of probe expressions (sizes,
+# For each target, the elaborator folds a list of probe expressions (sizes,
 # alignments, offsets, types of size_t, wchar_t...) and lays out a corpus of
 # structs. The values are then checked with _Static_assert by clang for the
 # corresponding triple, and bit-field offsets are compared with clang's
 # record layout dump. Needs clang; run with `make check-targets`.
 import re, subprocess, sys
 
-TYPER = sys.argv[1] if len(sys.argv) > 1 else "_build/default/bin/typer.exe"
+COMMODE = sys.argv[1] if len(sys.argv) > 1 else "_build/default/bin/commode.exe"
 TARGETS = {
     "x86_64-linux": "x86_64-linux-gnu",
     "i386-linux": "i386-linux-gnu",
@@ -100,12 +100,12 @@ def offsets_probes():
                 probes.append("(unsigned long)&((%s %s *)0)->%s" % (kind, name, m.group(1)))
     return probes
 
-def typer_values(target, probes):
+def elaborate_values(target, probes):
     src = STRUCTS + "".join("char probe_%d[(%s) + 1];\n" % (i, p) for i, p in enumerate(probes))
-    out = subprocess.run([TYPER, "-target", target], input=src, capture_output=True,
+    out = subprocess.run([COMMODE, "elaborate", "-target", target], input=src, capture_output=True,
                          text=True)
     if out.returncode != 0:
-        sys.exit("typer failed on %s:\n%s" % (target, out.stderr))
+        sys.exit("commode elaborate failed on %s:\n%s" % (target, out.stderr))
     values = {int(i): int(n) - 1 for i, n in re.findall(r"char probe_(\d+)\[(\d+)\];", out.stdout)}
     # bit-field offsets, in bits, per struct
     bits = {}
@@ -141,7 +141,7 @@ def clang_bits(triple, src):
 failures = 0
 for target, triple in TARGETS.items():
     probes = PROBES + offsets_probes()
-    values, tbits, src = typer_values(target, probes)
+    values, tbits, src = elaborate_values(target, probes)
     asserts = STRUCTS + "".join(
         "_Static_assert((%s) == %d, \"%d\");\n" % (p, values[i], i)
         for i, p in enumerate(probes))
@@ -149,7 +149,7 @@ for target, triple in TARGETS.items():
                          input=asserts, capture_output=True, text=True)
     errors = []
     for i in map(int, re.findall(r'static assertion failed.*?(\d+)$', out.stderr, re.M)):
-        errors.append("  %s: typer says %d" % (probes[i], values[i]))
+        errors.append("  %s: elaborator says %d" % (probes[i], values[i]))
     if out.returncode != 0 and not errors:
         errors.append(out.stderr)
     cbits = clang_bits(triple, STRUCTS)
@@ -157,7 +157,7 @@ for target, triple in TARGETS.items():
         for f, b in fields.items():
             c = cbits.get(name, {}).get(f)
             if c != b:
-                errors.append("  bit-field %s.%s: typer bit %s, clang bit %s" % (name, f, b, c))
+                errors.append("  bit-field %s.%s: elaborator bit %s, clang bit %s" % (name, f, b, c))
     print("%-16s %d checks, %s" % (target, len(probes) + sum(map(len, tbits.values())),
                                     "OK" if not errors else "%d FAILED" % len(errors)))
     for e in errors:

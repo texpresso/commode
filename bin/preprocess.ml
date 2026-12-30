@@ -3,7 +3,7 @@
 open Pp
 
 let usage_msg =
-  "Usage: preprocess [options] file.c\n\
+  "Usage: commode preprocess [options] file.c\n\
    Preprocess a C file and print the resulting tokens, or explain how a\n\
    piece of text expands.\n\
    Options available:"
@@ -75,8 +75,8 @@ let opts = Arg.align [
 let print_diagnostics session (r : Expand.result) =
   List.iter (fun d -> prerr_endline (Explain.diagnostic_string session d)) r.diagnostics
 
-let () =
-  Arg.parse opts (fun f -> input := Some f) usage_msg;
+let run args =
+  Command.parse "preprocess" opts (fun f -> input := Some f) usage_msg args;
   let path = match !input with
     | Some p -> p
     | None -> Arg.usage opts usage_msg; exit 2

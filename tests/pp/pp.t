@@ -4,7 +4,7 @@ printed one line per source line of their expansion point.
 
 The examples of the C11 standard (6.10.3.5), with their expected results:
 
-  $ preprocess standard.c
+  $ commode preprocess standard.c
   f(2 * (y+1)) + f(2 * (f(2 * (z[0])))) % f(2 * (0)) + t(1);
   f(2 * (2+(3,4)-0,1)) | f(2 * (~ 5)) & f(2 * (0,1))
   ^m(0,1);
@@ -25,7 +25,7 @@ The examples of the C11 standard (6.10.3.5), with their expected results:
 
 Conditional directives:
 
-  $ preprocess conditionals.c
+  $ commode preprocess conditionals.c
   ok_arith
   ok_unsigned
   ok_defined
@@ -38,7 +38,7 @@ Conditional directives:
 
 GNU extensions, builtin macros and corner cases of rescanning:
 
-  $ preprocess gnu.c
+  $ commode preprocess gnu.c
   fprintf(stderr, "a");
   fprintf(stderr, "b %d", 1);
   f(1, 2, 3);
@@ -53,7 +53,7 @@ GNU extensions, builtin macros and corner cases of rescanning:
 
 Includes: guards, #pragma once, #include_next, computed includes:
 
-  $ preprocess -I include -isystem sys includes.c
+  $ commode preprocess -I include -isystem sys includes.c
   int guarded;
   int once;
   int level_in_header = 1;
@@ -62,7 +62,7 @@ Includes: guards, #pragma once, #include_next, computed includes:
 
 #line and __LINE__:
 
-  $ preprocess lines.c
+  $ commode preprocess lines.c
   int a = 1;
   int b = 100;
   int c = 200; const char *f = "renamed.c";
@@ -71,7 +71,7 @@ Includes: guards, #pragma once, #include_next, computed includes:
 
 Diagnostics:
 
-  $ preprocess errors.c
+  $ commode preprocess errors.c
   errors.c:1:1: error: macro name missing
   errors.c:2:1: error: macro names must be identifiers
   errors.c:3:1: error: duplicate macro parameter "x"
@@ -96,7 +96,7 @@ Diagnostics:
 
 The AST, and the source reconstructed from it:
 
-  $ preprocess -ast gnu.c
+  $ commode preprocess -ast gnu.c
   1: #define eprintf(fmt, __VA_ARGS__)
   2: text, 2 lines, 12 tokens
   4: #define named(args)
@@ -115,12 +115,12 @@ The AST, and the source reconstructed from it:
   20: #define call(m)
   21: text, 1 line, 4 tokens
 
-  $ preprocess -roundtrip standard.c | diff - standard.c && echo identical
+  $ commode preprocess -roundtrip standard.c | diff - standard.c && echo identical
   identical
 
 Explaining how a piece of text expands, for an IDE:
 
-  $ preprocess -explain 17:20 standard.c
+  $ commode preprocess -explain 17:20 standard.c
   t(t(g)(0) + t)
     defined as: #define t(a) a  (standard.c:12)
     argument a: t(g)(0) + t
@@ -145,7 +145,7 @@ Explaining how a piece of text expands, for an IDE:
     substitution: f(2 * (0)) + t
     result: f(2 * (0)) + t
 
-  $ preprocess -explain 47:1 standard.c
+  $ commode preprocess -explain 47:1 standard.c
   xstr(INCFILE(2).h)
     defined as: #define xstr(s) str(s)  (standard.c:36)
     argument s: INCFILE(2).h
@@ -162,7 +162,7 @@ Explaining how a piece of text expands, for an IDE:
         substitution: "vers2.h"
     result: "vers2.h"
 
-  $ preprocess -explain 3:2 gnu.c
+  $ commode preprocess -explain 3:2 gnu.c
   eprintf("b %d", 1)
     defined as: #define eprintf(fmt, ...) fprintf(stderr, fmt, ## __VA_ARGS__)  (gnu.c:1)
     argument fmt: "b %d"
@@ -170,12 +170,12 @@ Explaining how a piece of text expands, for an IDE:
     substitution: fprintf(stderr, "b %d", 1)
     result: fprintf(stderr, "b %d", 1)
 
-  $ preprocess -explain 1:2 gnu.c
+  $ commode preprocess -explain 1:2 gnu.c
   gnu.c:1:2: 'define' is not expanded (directive line)
 
 The origin of each output token:
 
-  $ preprocess -origins incremental.c
+  $ commode preprocess -origins incremental.c
   int          source incremental.c:3:1
   a            source incremental.c:3:5
   =            source incremental.c:3:7
@@ -220,7 +220,7 @@ would be reported).
 
 Adding a comment at the top only invalidates the use of __LINE__:
 
-  $ preprocess -stats -edit '0:0:// header\n' incremental.c
+  $ commode preprocess -stats -edit '0:0:// header\n' incremental.c
   [reuse: 0/4 text segments, 0/0 includes]
   [reuse: 3/4 text segments, 0/0 includes]
   int a = ((10) * (10));
@@ -229,7 +229,7 @@ Adding a comment at the top only invalidates the use of __LINE__:
   int d = 7;
 Redefining N invalidates its users:
 
-  $ preprocess -stats -edit '10:2:20' incremental.c
+  $ commode preprocess -stats -edit '10:2:20' incremental.c
   [reuse: 0/4 text segments, 0/0 includes]
   [reuse: 2/4 text segments, 0/0 includes]
   int a = ((20) * (20));
@@ -249,7 +249,7 @@ preprocessing from scratch:
 
 The rest of the pipeline consumes the token stream:
 
-  $ typer program.c
+  $ commode elaborate program.c
   int guarded;
   struct config { /* size 16, align 8 */
     int width; /* offset 0 */

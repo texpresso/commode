@@ -1,30 +1,34 @@
-(* Preprocess, parse and elaborate a C file, then print it back as C source
-   that can be compiled again. *)
+(* Command-line interface of commode. *)
 
 let usage_msg =
-  "Usage: commode [options] [file.c]\n\
-   Elaborate a C11 file (standard input by default) and print it back as\n\
-   self-contained C, to be compiled for the same target in gnu11 mode;\n\
-   with -io, the unit does the I/O of a compartment transformed by boundary -io.\n\
-   Options available:"
+  "Usage: commode COMMAND [options]...\n\
+   Rewrite C programs and compartments. Commands:\n\
+     preprocess    Preprocess C and inspect or incrementally edit expansions\n\
+     parse         Parse C and print its syntax tree\n\
+     elaborate     Type-check C and print the elaborated representation\n\
+     rewrite       Print C as self-contained, compilable source\n\
+     redirect-io   Rewrite an outside unit with restorable stdio and clock I/O\n\
+     boundary      Analyze and rewrite a compartment (retcon)\n\
+   Use [commode COMMAND -help] for the options of a command."
 
-let output = ref None
-let explicit_casts = ref false
-let io = ref false
-
-let opts = Arg.align (
-    ("-o", Arg.String (fun f -> output := Some f), "FILE Write the output to FILE")
-    :: ("-explicit-casts", Arg.Set explicit_casts, " Print implicit conversions as casts")
-    :: ("-io", Arg.Set io,
-        " Redirect the stdio and clock calls to the restorable I/O of the commode runtime (runtime/retcon_io.h), for the outside of a compartment transformed with boundary -io")
-    :: Cli.options)
+let print_usage () =
+  print_string usage_msg
 
 let () =
-  Arg.parse opts Cli.anonymous usage_msg;
-  let program, ok = Cli.elaborate () in
-  if not ok then exit 1;
-  let program = if !io then Trail.Log.redirect_io program else program in
-  let config = { Typing.Cprint.default_config with explicit_casts = !explicit_casts } in
-  match !output with
-  | None -> Typing.Cprint.program ~config stdout program
-  | Some f -> Out_channel.with_open_text f (fun oc -> Typing.Cprint.program ~config oc program)
+  match List.tl (Array.to_list Sys.argv) with
+  | [] ->
+    prerr_string usage_msg;
+    exit 2
+  | ["help"] | ["-help"] | ["--help"] ->
+    print_usage ()
+  | command :: args ->
+    match command with
+    | "preprocess" -> Preprocess.run args
+    | "parse" -> Parser.run args
+    | "elaborate" -> Typer.run args
+    | "rewrite" -> Rewrite.run ~redirect_io:false args
+    | "redirect-io" -> Rewrite.run ~redirect_io:true args
+    | "boundary" -> Boundary_main.run args
+    | _ ->
+      Printf.eprintf "commode: unknown command %S\n\n%s" command usage_msg;
+      exit 2

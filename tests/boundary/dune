@@ -1,2 +1,2 @@
 (cram
- (deps %{bin:boundary} (glob_files *.c) (glob_files *.h)))
+ (deps %{bin:commode} (glob_files *.c) (glob_files *.h)))

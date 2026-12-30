@@ -1,4 +1,4 @@
-  $ parser -std c11 -roundtrip < expressions.c
+  $ commode parse -std c11 -roundtrip < expressions.c
   int f(int x)
   {
     return - -x + - -x + - --x + + +x + + ++x + !!x + ~~x + *&x;
@@ -27,7 +27,7 @@
     a = (char)b + (unsigned long long)a + (int)-a;
     f(a, (a, b));
   }
-  $ parser -std c11 -roundtrip < declarations.c
+  $ commode parse -std c11 -roundtrip < declarations.c
   int x __asm__("foo");
   int y __attribute__((aligned(16)));
   void h(void) __attribute__((noreturn));
@@ -73,7 +73,7 @@
   int arr[] = {[0] = 1, [2] = 3};
   enum E {A, B = 3, C};
   _Static_assert(1, "ok");
-  $ parser -std c11 -roundtrip < statements.c
+  $ commode parse -std c11 -roundtrip < statements.c
   void r(int a, int b)
   {
     if (a) if (b) a = 1; else b = 2;
@@ -110,7 +110,7 @@
     while (a < 3);
     while (a);
   }
-  $ parser -std c11 -roundtrip < gnu.c
+  $ commode parse -std c11 -roundtrip < gnu.c
   __asm__(".globl marker");
   typedef __builtin_va_list va_list;
   struct empty {};

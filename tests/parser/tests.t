@@ -1,10 +1,10 @@
-  $ parser -std c11 -atomic-permissive-syntax < argument_scope.c
+  $ commode parse -std c11 -atomic-permissive-syntax < argument_scope.c
   typedef struct foo foo;
   void blah(int foo)
   {
     foo = 1;
   }
-  $ parser -std c11 -atomic-permissive-syntax < atomic.c
+  $ commode parse -std c11 -atomic-permissive-syntax < atomic.c
   typedef _Atomic(int) atomic_int;
   typedef _Atomic int atomic_int;
   typedef _Atomic _Atomic _Atomic(int) atomic_int;
@@ -25,15 +25,15 @@
   };
   struct S _Atomic atomic_s_no_missing_semicolon;
   int *const _Atomic atomic_return_type();
-  $ parser -std c11 -atomic-permissive-syntax < c11-noreturn.c
+  $ commode parse -std c11 -atomic-permissive-syntax < c11-noreturn.c
   _Noreturn int f();
   int _Noreturn f();
-  $ parser -std c11 -atomic-permissive-syntax < c1x-alignas.c
+  $ commode parse -std c11 -atomic-permissive-syntax < c1x-alignas.c
   _Alignas(4) char c1;
   unsigned char _Alignas(long) c2;
   char _Alignas(16) c3;
   char _Alignas(_Alignof(int)) c5;
-  $ parser -std c11 -atomic-permissive-syntax < char-literal-printing.c
+  $ commode parse -std c11 -atomic-permissive-syntax < char-literal-printing.c
   int test1(void)
   {
     return '\\';
@@ -126,19 +126,19 @@
   {
     return L'\x333';
   }
-  $ parser -std c11 -atomic-permissive-syntax < c-namespace.c
+  $ commode parse -std c11 -atomic-permissive-syntax < c-namespace.c
   void bla1()
   {
     struct XXX;
     int XXX;
   }
-  $ parser -std c11 -atomic-permissive-syntax < control-scope.c
+  $ commode parse -std c11 -atomic-permissive-syntax < control-scope.c
   int f(int z)
   {
     if (z + sizeof(enum {a})) return 1 + sizeof(enum {a});
     return 0;
   }
-  $ parser -std c11 -atomic-permissive-syntax < declarators.c
+  $ commode parse -std c11 -atomic-permissive-syntax < declarators.c
   extern int a1[];
   void f1(int [*]);
   char *X;
@@ -171,13 +171,13 @@
   int PR20634 = sizeof(struct {
     int n;
   } [5]);
-  $ parser -std c11 -atomic-permissive-syntax < designator.c
+  $ commode parse -std c11 -atomic-permissive-syntax < designator.c
   int X[] = {[5] = 7};
   struct foo {
     int arr[10];
   };
   struct foo Y[10] = {[4].arr[2] = 4};
-  $ parser -std c11 -atomic-permissive-syntax < expressions.c
+  $ commode parse -std c11 -atomic-permissive-syntax < expressions.c
   void test1()
   {
     if (sizeof (int){1})
@@ -219,11 +219,11 @@
     (void)sizeof arr[0];
     (void)sizeof arr[0];
   }
-  $ parser -std c11 -atomic-permissive-syntax < long-long-struct.c
+  $ commode parse -std c11 -atomic-permissive-syntax < long-long-struct.c
   typedef struct {
     long long foo;
   } mystruct;
-  $ parser -std c11 -atomic-permissive-syntax < function-decls.c
+  $ commode parse -std c11 -atomic-permissive-syntax < function-decls.c
   void foo()
   {
     int X;
@@ -231,7 +231,7 @@
     X = sizeof(int (*)(int, float, ...));
     X = sizeof(void (*(int arga, void (*argb)(double Y)))(void *Z));
   }
-  $ parser -std c11 -atomic-permissive-syntax < statements.c
+  $ commode parse -std c11 -atomic-permissive-syntax < statements.c
   void test1()
   {
     {
@@ -291,7 +291,7 @@
     t x = 0;
     if (0);
   }
-  $ parser -std c11 -atomic-permissive-syntax < struct-recursion.c
+  $ commode parse -std c11 -atomic-permissive-syntax < struct-recursion.c
   struct s1 {
     struct s2 *A;
   };
@@ -300,7 +300,7 @@
   };
   struct s1 a;
   struct s2 b;
-  $ parser -std c11 -atomic-permissive-syntax < types.c
+  $ commode parse -std c11 -atomic-permissive-syntax < types.c
   typedef int X;
   struct Y {
     short X;
@@ -313,7 +313,7 @@
     foo *foo;
     foo->x = 0;
   }
-  $ parser -std c11 -atomic-permissive-syntax < local_typedef.c
+  $ commode parse -std c11 -atomic-permissive-syntax < local_typedef.c
   typedef int T1;
   void f(void)
   {
@@ -323,7 +323,7 @@
     x1 = 0;
     x2 = 0;
   }
-  $ parser -std c11 -atomic-permissive-syntax < declaration_ambiguity.c
+  $ commode parse -std c11 -atomic-permissive-syntax < declaration_ambiguity.c
   typedef int T;
   void f(void)
   {
@@ -333,21 +333,21 @@
     unsigned T;
     T = 1;
   }
-  $ parser -std c11 -atomic-permissive-syntax < declarator_visibility.c
+  $ commode parse -std c11 -atomic-permissive-syntax < declarator_visibility.c
   typedef int T, T1(T);
   void f(void)
   {
     int (*T)(T x) = 0;
     int T1 = sizeof ((int)T1);
   }
-  $ parser -std c11 -atomic-permissive-syntax < enum_shadows_typedef.c
+  $ commode parse -std c11 -atomic-permissive-syntax < enum_shadows_typedef.c
   typedef int T;
   void f(void)
   {
     int x = (int)(enum {T})1;
     x = (int)T;
   }
-  $ parser -std c11 -atomic-permissive-syntax < enum_constant_visibility.c
+  $ commode parse -std c11 -atomic-permissive-syntax < enum_constant_visibility.c
   typedef int T;
   void f(void)
   {
@@ -355,7 +355,7 @@
     x = (enum {T, U = T + 1})1 + T;
     int y = U - T;
   }
-  $ parser -std c11 -atomic-permissive-syntax < namespaces.c
+  $ commode parse -std c11 -atomic-permissive-syntax < namespaces.c
   typedef int S, T, U;
   struct S {
     int T;
@@ -374,7 +374,7 @@
     T tt = 1;
     U uu = 1;
   }
-  $ parser -std c11 -atomic-permissive-syntax < local_scope.c
+  $ commode parse -std c11 -atomic-permissive-syntax < local_scope.c
   typedef int T;
   void f(void)
   {
@@ -386,7 +386,7 @@
     }
     T x = 1;
   }
-  $ parser -std c11 -atomic-permissive-syntax < block_scope.c
+  $ commode parse -std c11 -atomic-permissive-syntax < block_scope.c
   typedef int T;
   int x;
   void f(void)
@@ -399,7 +399,7 @@
     x = 1;
     T u;
   }
-  $ parser -std c11 -atomic-permissive-syntax < if_scopes.c
+  $ commode parse -std c11 -atomic-permissive-syntax < if_scopes.c
   typedef int T, U;
   int x;
   void f(void)
@@ -414,7 +414,7 @@
     T t;
     U u;
   }
-  $ parser -std c11 -atomic-permissive-syntax < loop_scopes.c
+  $ commode parse -std c11 -atomic-permissive-syntax < loop_scopes.c
   typedef int T, U;
   int x;
   void f(void)
@@ -426,7 +426,7 @@
     T u3;
     U u4;
   }
-  $ parser -std c11 -atomic-permissive-syntax < no_local_scope.c
+  $ commode parse -std c11 -atomic-permissive-syntax < no_local_scope.c
   typedef int T, U, V;
   int x;
   int f(void)
@@ -437,28 +437,28 @@
     return sizeof(enum {V});
     x = T + U + V;
   }
-  $ parser -std c11 -atomic-permissive-syntax < function_parameter_scope.c
+  $ commode parse -std c11 -atomic-permissive-syntax < function_parameter_scope.c
   typedef long T, U;
   enum {V} (*f(T T, enum {U} y, int x[T + U]))(T t);
   T x[(U)V + 1];
-  $ parser -std c11 -atomic-permissive-syntax < function_parameter_scope_extends.c
+  $ commode parse -std c11 -atomic-permissive-syntax < function_parameter_scope_extends.c
   typedef long T, U;
   enum {V} (*f(T T, enum {U} y, int x[T + U]))(T t)
   {
     long l = T + U + V + x[0] + y;
     return 0;
   }
-  $ parser -std c11 -atomic-permissive-syntax < dangling_else.c
+  $ commode parse -std c11 -atomic-permissive-syntax < dangling_else.c
   int f(void)
   {
     if (0) if (1) return 1; else return 0;
     return 1;
   }
 SHOULD FAIL:
-  $ parser -std c11 -atomic-permissive-syntax < dangling_else_misleading.fail.c
+  $ commode parse -std c11 -atomic-permissive-syntax < dangling_else_misleading.fail.c
   :8.10-11: (offset 129) error: parse error
   [1]
-  $ parser -std c11 -atomic-permissive-syntax < dangling_else_lookahead.c
+  $ commode parse -std c11 -atomic-permissive-syntax < dangling_else_lookahead.c
   typedef int T;
   void f(void)
   {
@@ -466,7 +466,7 @@ SHOULD FAIL:
     T x;
     x = 0;
   }
-  $ parser -std c11 -atomic-permissive-syntax < dangling_else_lookahead.if.c
+  $ commode parse -std c11 -atomic-permissive-syntax < dangling_else_lookahead.if.c
   typedef int T;
   void f(void)
   {
@@ -474,20 +474,20 @@ SHOULD FAIL:
     T x;
     x = 0;
   }
-  $ parser -std c11 -atomic-permissive-syntax < parameter_declaration_ambiguity.c
+  $ commode parse -std c11 -atomic-permissive-syntax < parameter_declaration_ambiguity.c
   typedef int T;
   void f(int x, int (T), int T);
-  $ parser -std c11 -atomic-permissive-syntax < parameter_declaration_ambiguity.test.c
+  $ commode parse -std c11 -atomic-permissive-syntax < parameter_declaration_ambiguity.test.c
   typedef int T;
   void f(int (T), T x);
-  $ parser -std c11 -atomic-permissive-syntax < bitfield_declaration_ambiguity.c
+  $ commode parse -std c11 -atomic-permissive-syntax < bitfield_declaration_ambiguity.c
   typedef signed int T;
   struct S {
     unsigned T : 3;
     const T : 3;
   };
 SHOULD FAIL (does not because we do not have a semantic analysis):
-  $ parser -std c11 -atomic-permissive-syntax < bitfield_declaration_ambiguity.fail.c
+  $ commode parse -std c11 -atomic-permissive-syntax < bitfield_declaration_ambiguity.fail.c
   typedef signed int T;
   struct S {
     const T : 3;
@@ -496,7 +496,7 @@ SHOULD FAIL (does not because we do not have a semantic analysis):
   {
     return s.T;
   }
-  $ parser -std c11 -atomic-permissive-syntax < bitfield_declaration_ambiguity.ok.c
+  $ commode parse -std c11 -atomic-permissive-syntax < bitfield_declaration_ambiguity.ok.c
   typedef signed int T;
   struct S {
     unsigned T : 3;
@@ -505,9 +505,9 @@ SHOULD FAIL (does not because we do not have a semantic analysis):
   {
     return s.T;
   }
-  $ parser -std c11 -atomic-permissive-syntax < atomic_parenthesis.c
+  $ commode parse -std c11 -atomic-permissive-syntax < atomic_parenthesis.c
   int _Atomic x;
-  $ parser -std c11 -atomic-permissive-syntax < aligned_struct_c18.c
+  $ commode parse -std c11 -atomic-permissive-syntax < aligned_struct_c18.c
   struct {
     _Alignas(int) char x;
   };
@@ -557,6 +557,6 @@ SHOULD FAIL (does not because we do not have a semantic analysis):
   variable_star.c
 
 Every program prints back to the same syntax tree:
-  $ for f in *.c; do parser -std c11 -atomic-permissive-syntax -roundtrip < $f > /dev/null 2>&1 || echo $f; done
+  $ for f in *.c; do commode parse -std c11 -atomic-permissive-syntax -roundtrip < $f > /dev/null 2>&1 || echo $f; done
   dangling_else_misleading.fail.c
   enum-trick.c

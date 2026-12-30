@@ -1,8 +1,8 @@
 With -io, the stdio and clock calls of the compartment go to the restorable
-I/O of the runtime; commode -io does the same for the outside unit
+I/O of the runtime; commode redirect-io does the same for the outside unit
 outside.c, which implements the primitive note.
 
-  $ boundary -cc-system-dirs gcc -entry start -entry step -entry finish -entry copied -report report.txt -header prims.h -defaults prims.c -interface compartment.h -trail entries.c -io -out-dir out compartment.c -outside outside.c
+  $ commode boundary -cc-system-dirs gcc -entry start -entry step -entry finish -entry copied -report report.txt -header prims.h -defaults prims.c -interface compartment.h -trail entries.c -io -out-dir out compartment.c -outside outside.c
   $ grep '^Primitive' report.txt
   Primitive functions (1):
   Primitive variables, through accessors (0):
@@ -16,7 +16,7 @@ outside.c, which implements the primitive note.
   retcon_io_ftell
   retcon_io_printf
   retcon_io_time
-  $ commode -cc-system-dirs gcc -io outside.c -o outside-io.c
+  $ commode redirect-io -cc-system-dirs gcc outside.c -o outside-io.c
   $ grep -v '^extern' outside-io.c | grep -o 'retcon_io_[a-z]*' | sort -u
   retcon_io_fopen
   retcon_io_fputs

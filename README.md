@@ -28,7 +28,7 @@ To install from a local checkout instead, run this command from the checkout’s
 opam pin add commode .
 ```
 
-This installs the binaries in the switch (`$(opam var bin)`) and retcon's runtime in `$(opam var commode:share)/runtime`, which the engines expect at that location.
+This installs the `commode` binary in the switch (`$(opam var bin)`) and retcon's runtime in `$(opam var commode:share)/runtime`, which the engines expect at that location.
 
 For development:
 
@@ -37,13 +37,21 @@ make       # dune build
 make test  # dune runtest
 ```
 
-## Components and tools
+## Commands and components
 
-- `commode`: takes preprocessed C as input and prints C as output.
-- `boundary`: analyzes a compartment and its rewriting by retcon (`-annotations FILE`, `-tags FILE`, etc.).
-- `parser`, `typer`, `preprocess`: the individual stages, for tests.
+All commands are sub-commands of the single `commode` binary:
+
+- `commode preprocess`: preprocess C and inspect or incrementally edit macro expansions.
+- `commode parse`: parse preprocessed C and print its syntax tree.
+- `commode elaborate`: preprocess, parse and type-check C, then print the elaborated representation.
+- `commode rewrite`: elaborate C and print self-contained C source to compile again.
+- `commode redirect-io`: the same rewriting for a unit outside a compartment, with stdio and clock calls redirected to retcon's restorable I/O.
+- `commode boundary`: analyze a compartment and its rewriting by retcon (`-annotations FILE`, `-tags FILE`, etc.).
+
+Use `commode -help` for the command list and `commode COMMAND -help` for a command's options. The first four commands expose the front-end stages; `rewrite`, `redirect-io`, and `boundary` are the source and compartment rewriting operations.
+
 - `share/commode/runtime/retcon_*.{c,h}`: retcon's runtime, compiled with the rewritten code; it provides the trail, resumption, I/O, and tags.
-- `tools/commode-cc` (not installed): a compiler driver that passes sources through commode before compiling them, to check that its output is equivalent to its input for a whole program (`make CC=commode-cc`).
+- `tools/commode-cc` (not installed): a compiler driver that passes sources through `commode rewrite` before compiling them, to check that its output is equivalent to its input for a whole program (`make CC=commode-cc`).
 
 ## Documentation
 

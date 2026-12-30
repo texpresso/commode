@@ -2,7 +2,7 @@ job calls loop, which yields at its label step, every 2 passes: job then
 returns, and calling it again resumes loop. The locals of loop and job
 that are live at the resume point become static variables.
 
-  $ boundary -entry job -entry out -entry nout -report report.txt -header prims.h -defaults prims.c -interface compartment.h -trail entries.c -resume loop:step -out-dir out compartment.c
+  $ commode boundary -entry job -entry out -entry nout -report report.txt -header prims.h -defaults prims.c -interface compartment.h -trail entries.c -resume loop:step -out-dir out compartment.c
   $ tail -1 report.txt
   Resumable at loop:step, through job -> loop
   $ sed -n '/^int out/,$p' out/compartment.c
@@ -100,7 +100,7 @@ and recursively, call a copy without the resume points; the chain goes
 through the caller that reaches an entry point.
 
   $ cd copies
-  $ boundary -entry job -entry hooked -report report.txt -header prims.h -defaults prims.c -interface compartment.h -trail entries.c -resume loop:step -out-dir out compartment.c
+  $ commode boundary -entry job -entry hooked -report report.txt -header prims.h -defaults prims.c -interface compartment.h -trail entries.c -resume loop:step -out-dir out compartment.c
   $ tail -2 report.txt
   Resumable at loop:step, through job -> loop
   Copies for the other callers: loop__plain

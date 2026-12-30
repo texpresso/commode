@@ -813,7 +813,7 @@ let print_single ?transform ?prune ~keep names oc t =
       if !conflicts > 0 then Hashtbl.iter (fun (_, name) _ ->
           let ds = Hashtbl.find_all defs (`Tag, name) in
           if List.length (List.sort_uniq compare (List.map (fun (_, t, _) -> t) ds)) > 1 then
-            Printf.eprintf "boundary -single: %s still defined differently\n" name) defs;
+            Printf.eprintf "commode boundary -single: %s still defined differently\n" name) defs;
       !conflicts end
   in
   let conflicts = resolve 0 in
@@ -873,7 +873,7 @@ let print_single ?transform ?prune ~keep names oc t =
           | _ -> []) i)
   done;
   if conflicts > 0 then
-    Printf.eprintf "boundary -single: %d names still defined differently\n" conflicts;
+    Printf.eprintf "commode boundary -single: %d names still defined differently\n" conflicts;
   conflicts
 
 (* Headers *)

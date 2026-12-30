@@ -1,29 +1,5 @@
 (executable
- (name parser)
- (public_name parser)
- (modules parser)
- (libraries c11parser pprint))
-
-(executable
- (name typer)
- (public_name typer)
- (modules typer)
- (libraries typing cli))
-
-(executable
  (name commode)
  (public_name commode)
- (modules commode)
- (libraries typing cli trail))
-
-(executable
- (name preprocess)
- (public_name preprocess)
- (modules preprocess)
- (libraries pp target))
-
-(executable
- (name boundary_main)
- (public_name boundary)
- (modules boundary_main)
- (libraries typing cli boundary trail))
+ (modules commode command rewrite parser typer preprocess boundary_main)
+ (libraries c11parser pprint pp typing cli boundary trail target))

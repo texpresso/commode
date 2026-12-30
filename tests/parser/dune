@@ -1,2 +1,2 @@
 (cram
- (deps %{bin:parser} (glob_files *.c)))
+ (deps %{bin:commode} (glob_files *.c)))

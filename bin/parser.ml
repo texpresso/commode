@@ -40,7 +40,8 @@ let set_std = function
   | _ -> assert false
 
 let usage_msg =
-"\nThis is a C89/C90/C99/C11 compliant parser written in OCaml. It reads\n\
+"Usage: commode parse [options]\n\
+This is a C89/C90/C99/C11 compliant parser written in OCaml. It reads\n\
 a preprocessed C file in standard input and raises an exception if it\n\
 contains invalid syntax.\n\
 Options available:"
@@ -83,10 +84,10 @@ let print ast =
   PPrint.ToBuffer.pretty 0.9 80 b (Ast.Pprinter.translation_unit_file ast);
   Buffer.contents b
 
-let _ =
-  Arg.parse opts
-            (fun o -> raise (Arg.Bad (Printf.sprintf "Unrecognized option \"%s\"" o)))
-            usage_msg;
+let run args =
+  Command.parse "parse" opts
+    (fun o -> raise (Arg.Bad (Printf.sprintf "Unrecognized option \"%s\"" o)))
+    usage_msg args;
   let ast = parse (Lexing.from_channel stdin) in
   let text = print ast in
   print_endline text;

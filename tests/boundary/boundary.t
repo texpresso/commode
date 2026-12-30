@@ -6,7 +6,7 @@ driver writes the variable counter, which gets a setter. It includes
 engine.h, a header of the compartment, and uses its static inline function
 doubled: this helper reads counter, and is part of the interface.
 
-  $ boundary -header prims.h -defaults prims.c -interface compartment.h -out-dir out engine.c util.c -outside driver.c
+  $ commode boundary -header prims.h -defaults prims.c -interface compartment.h -out-dir out engine.c util.c -outside driver.c
   Compartment: 2 translation units, 7 functions, 4 reachable from 3 entry points
   
   Entry points:

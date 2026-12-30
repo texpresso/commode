@@ -4,11 +4,7 @@ lib: [
   "_build/install/default/lib/commode/opam"
 ]
 bin: [
-  "_build/install/default/bin/boundary"
   "_build/install/default/bin/commode"
-  "_build/install/default/bin/parser"
-  "_build/install/default/bin/preprocess"
-  "_build/install/default/bin/typer"
 ]
 share: [
   "_build/install/default/share/commode/runtime/retcon_io.c" {"runtime/retcon_io.c"}

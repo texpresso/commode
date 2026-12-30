@@ -6,7 +6,7 @@ its stores are not instrumented either, and it is neither restored nor
 hashed. The calls of release
 are deferred while a checkpoint is live.
 
-  $ boundary -cc-system-dirs gcc -entry init -entry set -entry set_cell -entry grow -entry drop -entry push -entry pop -entry pool_sum -entry sum -entry cells -entry last -report report.txt -header prims.h -defaults prims.c -interface compartment.h -trail entries.c -annotations array.annot -out-dir out compartment.c
+  $ commode boundary -cc-system-dirs gcc -entry init -entry set -entry set_cell -entry grow -entry drop -entry push -entry pop -entry pool_sum -entry sum -entry cells -entry last -report report.txt -header prims.h -defaults prims.c -interface compartment.h -trail entries.c -annotations array.annot -out-dir out compartment.c
   $ sed -n '/^void retcon_body_set(/,/^}/p' out/compartment.c
   void retcon_body_set(int i, int v)
   {

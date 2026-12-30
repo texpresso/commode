@@ -1,4 +1,4 @@
-/* Runtime of the trail: a compartment transformed by `boundary -trail` logs its
+/* Runtime of the trail: a compartment transformed by `commode boundary -trail` logs its
    mutations here, so that they can be reverted.
 
    Checkpoints are taken and backtracked to only when no compartment function
@@ -55,7 +55,7 @@ _Noreturn void retcon_trail_exit(int status);
 /* Whether the last compartment call ended by retcon_trail_exit, and its status */
 int retcon_trail_exited(int *status);
 
-/* Resumption (boundary -resume FUNC:LABEL): the compartment yields at LABEL,
+/* Resumption (commode boundary -resume FUNC:LABEL): the compartment yields at LABEL,
    its entry point returns with the compartment suspended; calling the entry
    point again, with any arguments, resumes it. A checkpoint taken while
    the compartment is suspended restores the suspension. */

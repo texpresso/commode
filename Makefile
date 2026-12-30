@@ -17,7 +17,7 @@ install:
 test:
 	dune runtest
 
-# Compare the target models of the typer with clang (needs clang)
+# Compare the target models of the elaborator with clang (needs clang)
 check-targets: all
 	python3 tests/typer/check_targets.py
 

@@ -1,7 +1,7 @@
 commode prints the elaborated program back as C that compiles again. Each
 output is checked with `gcc -std=gnu11 -Wall -Werror`.
 
-  $ check() { commode "$@" > out.c && gcc -std=gnu11 -Wall -Werror -Wno-unused -c out.c -o /dev/null && grep -v '^typedef\|^extern' out.c; }
+  $ check() { commode rewrite "$@" > out.c && gcc -std=gnu11 -Wall -Werror -Wno-unused -c out.c -o /dev/null && grep -v '^typedef\|^extern' out.c; }
 
 Untagged structs, unions and enums get a reserved tag, named after the
 typedef that follows them, if any. Anonymous members are printed inline,
@@ -152,7 +152,7 @@ which have prototype scope and cannot be moved (and the invalid tests):
 
   $ for f in ../parser/*.c ../typer/*.c; do
   >   case $f in *.fail.c|*/errors.c|*/warnings.c|*/atomic_parenthesis.c) continue;; esac
-  >   commode -cc-system-dirs gcc $f > out.c 2>/dev/null &&
+  >   commode rewrite -cc-system-dirs gcc $f > out.c 2>/dev/null &&
   >   gcc -std=gnu11 -fsyntax-only -w out.c 2>/dev/null || echo "FAIL $f"
   > done
   FAIL ../parser/function_parameter_scope.c

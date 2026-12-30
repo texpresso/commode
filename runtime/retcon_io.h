@@ -1,5 +1,5 @@
-/* Restorable I/O: the calls of a compartment (boundary -io) and of the units of
-   its outside (commode -io) to the stdio functions and to the clock are
+/* Restorable I/O: the calls of a compartment (commode boundary -io) and of the units of
+   its outside (commode redirect-io) to the stdio functions and to the clock are
    redirected to these replacements, whose state is saved with the
    checkpoints of the trail and restored by the backtracks.
 

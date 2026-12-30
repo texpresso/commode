@@ -2,7 +2,7 @@
    set of translation units uses without defining them. *)
 
 let usage_msg =
-  "Usage: boundary [options] COMPARTMENT.c... [-outside FILE.c...]\n\
+  "Usage: commode boundary [options] COMPARTMENT.c... [-outside FILE.c...]\n\
    Each unit is preprocessed with the -I, -iquote, -D and -U options that\n\
    precede it, since the last -reset-flags.\n\
    Analyze the boundary of a compartment made of the given translation units:\n\
@@ -93,15 +93,16 @@ let guard f =
     (String.map (fun c -> match c with 'a'..'z' | 'A'..'Z' | '0'..'9' -> c | _ -> '_')
        (Filename.basename f))
 
-let () =
-  Arg.parse opts (fun f ->
+let run args =
+  Command.parse "boundary" opts (fun f ->
       let u = f, Cli.current_flags () in
-      if !in_outside then outside := u :: !outside else compartment := u :: !compartment) usage_msg;
+      if !in_outside then outside := u :: !outside else compartment := u :: !compartment)
+    usage_msg args;
   if !compartment = [] then (Arg.usage opts usage_msg; exit 2);
   if !defaults <> None && !header = None then
-    (prerr_endline "boundary: -defaults needs -header"; exit 2);
+    (prerr_endline "commode boundary: -defaults needs -header"; exit 2);
   if !trail <> None && !interface = None then
-    (prerr_endline "boundary: -trail needs -interface"; exit 2);
+    (prerr_endline "commode boundary: -trail needs -interface"; exit 2);
   let annotations = Option.map Trail.Log.parse_annotations !annotations in
   let aliases = match annotations with Some a -> a.aliases | None -> [] in
   let names_by_path = Boundary.unit_names (List.map fst (!compartment @ !outside)) in
@@ -115,7 +116,7 @@ let () =
   let tus = List.rev_map (unit ~compartment:true) !compartment
             @ List.rev_map (unit ~compartment:false) !outside in
   if !tags <> None && !trail = None then
-    (prerr_endline "boundary: -tags needs -trail"; exit 2);
+    (prerr_endline "commode boundary: -tags needs -trail"; exit 2);
   let tag_info, tus = match !tags with
     | None -> None, tus
     | Some f ->
@@ -135,15 +136,15 @@ let () =
           end else tu) tus
   in
   if !io && !trail = None then
-    (prerr_endline "boundary: -io needs -trail"; exit 2);
+    (prerr_endline "commode boundary: -io needs -trail"; exit 2);
   if !resume <> None && !trail = None then
-    (prerr_endline "boundary: -resume needs -trail"; exit 2);
+    (prerr_endline "commode boundary: -resume needs -trail"; exit 2);
   let (chain, copies), tus = match !resume with
     | None -> ([], []), tus
     | Some r ->
       let func, label = match String.split_on_char ':' r with
         | [f; l] -> f, l
-        | _ -> prerr_endline "boundary: -resume FUNC:LABEL"; exit 2 in
+        | _ -> prerr_endline "commode boundary: -resume FUNC:LABEL"; exit 2 in
       let compartment = List.filter (fun (tu : Boundary.tu) -> tu.compartment) tus in
       let chain, copies, programs =
         Trail.Resume.transform ~entries:!entries ~func ~label
@@ -160,7 +161,7 @@ let () =
   let t = Boundary.analyze ~entries:(List.rev !entries) ~also:(List.rev !also_entries) ~runtime tus in
   List.iter (fun f ->
       if not (Hashtbl.mem t.nodes (Boundary.Ext f)) then
-        (Printf.eprintf "boundary: -poll %s: not a function of the compartment\n" f; exit 2))
+        (Printf.eprintf "commode boundary: -poll %s: not a function of the compartment\n" f; exit 2))
     !polls;
   let names = !names in
   Option.iter (fun a ->
@@ -232,5 +233,5 @@ let () =
           let conflicts = Boundary.print_single ?transform ~prune:!prune
               ~keep:(Hashtbl.mem used) names oc t in
           if conflicts > 0 then
-            Printf.eprintf "boundary -single: %d tags or typedefs defined differently\n" conflicts))
+            Printf.eprintf "commode boundary -single: %d tags or typedefs defined differently\n" conflicts))
     !single

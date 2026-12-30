@@ -4,7 +4,7 @@ uses the interface of the compartment: its entry points are given. The
 annotations give what the primitives fill and peek do with their buffer.
 
   $ E="-entry push -entry pop -entry mark -entry rename_to -entry count -entry spin -entry blank -entry list -entry total -entry name"
-  $ boundary -cc-system-dirs gcc $E -report report.txt -header prims.h -defaults prims.c -interface compartment.h -trail entries.c -poll spin -annotations trail.annot -out-dir out compartment.c
+  $ commode boundary -cc-system-dirs gcc $E -report report.txt -header prims.h -defaults prims.c -interface compartment.h -trail entries.c -poll spin -annotations trail.annot -out-dir out compartment.c
   $ sed -n '/^Entry/,/^$/p;/^Primitive/,$p' report.txt
   Entry points:
     function push

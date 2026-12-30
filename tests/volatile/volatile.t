@@ -3,7 +3,7 @@ structures annotated untracked are not instrumented, and the runtime copies
 the blocks registered by retcon_trail_volatile at each checkpoint, writing
 them back when it backtracks. The heap is logged as usual.
 
-  $ boundary -cc-system-dirs gcc -entry init -entry push -entry call -entry ret -entry put -entry state -entry fill -entry top -entry size -entry poke -report report.txt -header prims.h -defaults prims.c -interface compartment.h -trail entries.c -annotations volatile.annot -out-dir out compartment.c
+  $ commode boundary -cc-system-dirs gcc -entry init -entry push -entry call -entry ret -entry put -entry state -entry fill -entry top -entry size -entry poke -report report.txt -header prims.h -defaults prims.c -interface compartment.h -trail entries.c -annotations volatile.annot -out-dir out compartment.c
   $ sed -n '/^void retcon_body_push(/,/^}/p; /^void retcon_body_put(/,/^}/p' out/compartment.c
   void retcon_body_push(long v)
   {

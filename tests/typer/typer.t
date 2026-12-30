@@ -1,4 +1,4 @@
-The typer elaborates a C file and prints it back with every conversion made
+The elaborator checks a C file and prints it back with every conversion made
 explicit, sizeof/alignof folded and struct layouts in comments.
 
 Positive tests also compile with `gcc -std=gnu11 -fsyntax-only` (warnings.c
@@ -7,7 +7,7 @@ _Static_assert checks are cross-validated against GCC.
 
 Layout of structs, unions and bit-fields (default target, x86-64 System V):
 
-  $ typer layout.c
+  $ commode elaborate layout.c
   struct basic { /* size 12, align 4 */
     char c; /* offset 0 */
     int i; /* offset 4 */
@@ -72,7 +72,7 @@ Layout of structs, unions and bit-fields (default target, x86-64 System V):
 
 Literals:
 
-  $ typer constants.c
+  $ commode elaborate constants.c
   const char *s = (const char *)"tab\there \"quoted\" \001";
   const int *w = (const int *)L"wide";
   unsigned long big = 18446744073709551615UL;
@@ -83,7 +83,7 @@ Literals:
 
 Integer promotions and usual arithmetic conversions:
 
-  $ typer conversions.c
+  $ commode elaborate conversions.c
   char c;
   unsigned char uc;
   short s;
@@ -120,7 +120,7 @@ Integer promotions and usual arithmetic conversions:
 
 Declarators and typedefs:
 
-  $ typer declarators.c
+  $ commode elaborate declarators.c
   int *p;
   int **pp;
   int a[3];
@@ -160,7 +160,7 @@ Declarators and typedefs:
 
 Initializers, with designators and brace elision:
 
-  $ typer initializers.c
+  $ commode elaborate initializers.c
   struct point { /* size 8, align 4 */
     int x; /* offset 0 */
     int y; /* offset 4 */
@@ -220,7 +220,7 @@ Initializers, with designators and brace elision:
 
 Expressions:
 
-  $ typer expressions.c
+  $ commode elaborate expressions.c
   struct s { /* size 32, align 8 */
     int a; /* offset 0 */
     struct s *next; /* offset 8 */
@@ -276,7 +276,7 @@ Expressions:
 
 Statements:
 
-  $ typer statements.c
+  $ commode elaborate statements.c
   int statements(int n, const char *s)
   {
     int total = 0;
@@ -341,7 +341,7 @@ Statements:
 
 Scopes, tags and linkage:
 
-  $ typer scopes.c
+  $ commode elaborate scopes.c
   typedef int T;
   int x = 1;
   struct S { /* size 4, align 4 */
@@ -413,7 +413,7 @@ Scopes, tags and linkage:
 
 Functions:
 
-  $ typer functions.c
+  $ commode elaborate functions.c
   int unprototyped();
   int unprototyped(int a, double b);
   static int helper(int x)
@@ -474,7 +474,7 @@ Functions:
 
 Variable length arrays:
 
-  $ typer vla.c
+  $ commode elaborate vla.c
   void vla(int n, int m)
   {
     int a[n];
@@ -496,7 +496,7 @@ Variable length arrays:
 
 Warnings do not stop elaboration:
 
-  $ typer -q warnings.c
+  $ commode elaborate -q warnings.c
   warnings.c:3.28-41: warning: implicit declaration of function 'later_defined'
   warnings.c:4.38-39: warning: initializing makes pointer from integer without a cast
   warnings.c:5.38-39: warning: initializing makes integer from pointer without a cast
@@ -516,7 +516,7 @@ Warnings do not stop elaboration:
 Errors are reported, elaboration resumes at the next declaration or
 statement and the exit code is 1:
 
-  $ typer -q errors.c
+  $ commode elaborate -q errors.c
   errors.c:8.30-37: error: 'missing' undeclared
   errors.c:9.42-43: error: 'struct point' has no member named 'z'
   errors.c:10.31-34: error: request for member 'x' in something not a structure or union ('int')
@@ -568,7 +568,7 @@ The parser test corpus elaborates without errors, except for the files that
 are not meant to parse and one that includes <stdio.h> (no system include path):
 
   $ for f in ../parser/*.c; do
-  >   typer -q -atomic-permissive-syntax $f > /dev/null 2>&1 || echo "failed: $f"
+  >   commode elaborate -q -atomic-permissive-syntax $f > /dev/null 2>&1 || echo "failed: $f"
   > done
   failed: ../parser/bitfield_declaration_ambiguity.fail.c
   failed: ../parser/dangling_else_misleading.fail.c
@@ -576,7 +576,7 @@ are not meant to parse and one that includes <stdio.h> (no system include path):
 
 The target platform is configurable:
 
-  $ typer -list-targets
+  $ commode elaborate -list-targets
   x86_64-linux     x86-64 System V (LP64)
   i386-linux       i386 System V (ILP32)
   aarch64-linux    AArch64 AAPCS64 (LP64)
@@ -587,7 +587,7 @@ The target platform is configurable:
   wasm32-emscripten WebAssembly, Emscripten (ILP32)
 
   $ for t in x86_64-linux i386-linux aarch64-linux arm-linux riscv64-linux x86_64-windows; do
-  >   echo "== $t"; typer -target $t targets.c
+  >   echo "== $t"; commode elaborate -target $t targets.c
   > done
   == x86_64-linux
   char size_of_long[8];
@@ -771,7 +771,7 @@ The target platform is configurable:
   };
 
 GNU extensions:
-  $ typer gnu.c
+  $ commode elaborate gnu.c
   __asm__(".globl marker");
   typedef struct __va_list_tag va_list[1];
   struct empty { /* size 0, align 1 */
