@@ -8,6 +8,10 @@ Retcon also supports tagging: values can be tagged, and those tags are propagate
 
 The TeXpresso engines XeTeX and LuaTeX are made backtrackable with retcon. The engines, their annotations, and their checks are in [texpresso-engines](https://github.com/texpresso/texpresso-engines).
 
+## AI-assisted development
+
+This repository was developed with AI assistance. We apologize to users who prefer to avoid AI-assisted tools. We ask contributors to use AI responsibly.
+
 ## Installation
 
 Commode requires OCaml 5.x and can be installed with opam. If no opam switch exists yet, create one:
