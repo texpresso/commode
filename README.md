@@ -1,57 +1,59 @@
-# commode
+# Commode
 
-commode reads, types and prints C. Its core delimits a *compartment*: a
-part of a program, rewritten by a tool, that the rest of the program enters
-only through its entry points and that reaches the rest only through its
-*primitives*. Its tools rewrite the compartment, as Valgrind's tools
-instrument a program. The one tool so far is **retcon**: it makes a
-compartment backtrackable (checkpoints and backtracking of its memory),
-resumable at a control point, with restorable I/O, and it can tag values
-with their place in the input.
+Commode rewrites a C program. It operates on a *compartment*: a part of a program that can be entered only through specific entry points and that can reach the rest of the program only through specified *primitives*. The tools rewrite the compartment, just as Valgrind tools instrument a program.
 
-TeXpresso's engines, XeTeX and LuaTeX, are made backtrackable with it: they,
-their annotations and their checks are in
-[texpresso-engines](https://github.com/texpresso/texpresso-engines).
+The only tool implemented so far is **retcon** (see [Retroactive continuity](https://en.wikipedia.org/wiki/Retroactive_continuity)), which makes a compartment backtrackable. Memory is checkpointed, side-effects are virtualized (notably via restorable I/O), and execution can be resumed at specific control points.
 
-## Installing
+Retcon also supports tagging: values can be tagged, and those tags are propagated through computations and copies of values, implementing a simple form of dynamic taint analysis.
 
-commode is written in OCaml (5.x) and installed with opam, from a checkout:
+The TeXpresso engines XeTeX and LuaTeX are made backtrackable with retcon. The engines, their annotations, and their checks are in [texpresso-engines](https://github.com/texpresso/texpresso-engines).
 
-    opam pin add .
+## Installation
 
-which installs the binaries in the switch (`$(opam var bin)`) and the
-runtime of retcon in `$(opam var commode:share)/runtime`, where the engines
-find it. For its development:
+Commode requires OCaml 5.x and can be installed with opam. If no opam switch exists yet, create one:
 
-    make                    # dune build
-    make test               # dune runtest
+```sh
+opam switch create 5.5.2
+```
 
-## What is installed
+To install directly from the GitHub repository:
 
-- `commode`: preprocessed C in, C out (a check of the parser and printer).
-- `boundary`: the analysis of a compartment and its rewriting by retcon
-  (`-annotations FILE`, `-tags FILE`...).
-- `parser`, `typer`, `preprocess`: the stages alone, for tests.
-- `share/commode/runtime/retcon_*.{c,h}`: the runtime of retcon, compiled
-  with the rewritten code (its trail, resumption, I/O and tags).
-- `tools/commode-cc` (not installed): a compiler driver passing sources
-  through commode before compiling them, to check that its output is
-  equivalent to its input on a whole program (`make CC=commode-cc`).
+```sh
+opam pin add https://github.com/texpresso/commode.git
+```
+
+To install from a local checkout instead, run this command from the checkout’s root directory:
+
+```sh
+opam pin add commode .
+```
+
+This installs the binaries in the switch (`$(opam var bin)`) and retcon's runtime in `$(opam var commode:share)/runtime`, which the engines expect at that location.
+
+For development:
+
+```sh
+make       # dune build
+make test  # dune runtest
+```
+
+## Components and tools
+
+- `commode`: takes preprocessed C as input and prints C as output.
+- `boundary`: analyzes a compartment and its rewriting by retcon (`-annotations FILE`, `-tags FILE`, etc.).
+- `parser`, `typer`, `preprocess`: the individual stages, for tests.
+- `share/commode/runtime/retcon_*.{c,h}`: retcon's runtime, compiled with the rewritten code; it provides the trail, resumption, I/O, and tags.
+- `tools/commode-cc` (not installed): a compiler driver that passes sources through commode before compiling them, to check that its output is equivalent to its input for a whole program (`make CC=commode-cc`).
 
 ## Documentation
 
-- [doc/annotations.md](doc/annotations.md): the vocabulary, and the
-  annotations that say what the analyses cannot find.
-- [STATUS.md](STATUS.md), [TODO.md](TODO.md): where the work stands.
+- [doc/annotations.md](doc/annotations.md): the vocabulary, and the annotations that specify what the analyses cannot determine.
+- [STATUS.md](STATUS.md), [TODO.md](TODO.md): the current state and planned work.
 
 ## Credits and license
 
-commode's C parser (`lib/parser`) is derived from the C11 parser of
-Jacques-Henri Jourdan and François Pottier,
-[C11parser](https://github.com/jhjourdan/C11parser), described in
-"A simple, possibly correct LR parser for C11" (ACM TOPLAS, 2017).
-Its files keep their copyright notices (Inria, 2016-2017), under the
-BSD 3-clause license. They are not involved in commode otherwise.
+Copyright © 2026 Frédéric Bour.
 
-commode is distributed under the same BSD 3-clause license: see
-[LICENSE](LICENSE).
+Commode's C parser (`lib/parser`) is derived from the C11 parser by Jacques-Henri Jourdan and François Pottier, [C11parser](https://github.com/jhjourdan/C11parser), described in “A simple, possibly correct LR parser for C11” (ACM TOPLAS, 2017). These files retain their original copyright notices (Inria, 2016–2017) and remain under the BSD 3-clause license.
+
+Commode is distributed under the same BSD 3-clause license; see [LICENSE](LICENSE).
